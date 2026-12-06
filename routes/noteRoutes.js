@@ -3,12 +3,14 @@ const express = require('express');
 const multer = require('multer');
 const noteController = require('../controllers/noteController');
 const { createEmailOtpController } = require('../controllers/emailOtpController');
+const { createEmailOtpVerificationController } = require('../controllers/emailOtpVerificationController');
 const { requireLogin } = require('../middleware/auth');
 const { createRateLimiter, defaultKeyGenerator, normalizeRateLimitKey } = require('../services/rateLimitService');
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
 const OTP_REQUEST_WINDOW_MS = 15 * 60 * 1000;
+const OTP_VERIFICATION_WINDOW_MS = 15 * 60 * 1000;
 
 const loginIpRateLimiter = createRateLimiter({
   limit: 10,
@@ -35,6 +37,24 @@ const otpRequestRateLimiter = createRateLimiter({
   limit: 5,
   windowMs: OTP_REQUEST_WINDOW_MS,
   keyGenerator: req => `email-otp-request-ip:${defaultKeyGenerator(req)}`
+});
+
+const otpVerificationIpRateLimiter = createRateLimiter({
+  limit: 10,
+  windowMs: OTP_VERIFICATION_WINDOW_MS,
+  keyGenerator: req => `email-otp-verify-ip:${defaultKeyGenerator(req)}`
+});
+
+const otpVerificationAccountRateLimiter = createRateLimiter({
+  limit: 5,
+  windowMs: OTP_VERIFICATION_WINDOW_MS,
+  keyGenerator: req => {
+    const body = req.body;
+    const email = body && typeof body === 'object' && !Array.isArray(body) && typeof body.email === 'string'
+      ? body.email.trim().toLowerCase()
+      : '';
+    return `email-otp-verify-account:${defaultKeyGenerator(req)}|${normalizeRateLimitKey(email)}`;
+  }
 });
 
 const router = express.Router();
@@ -78,6 +98,23 @@ router.post('/email-otp/request', otpRequestRateLimiter.middleware, async (req, 
 
   return createEmailOtpController({ emailOtpService })(req, res);
 });
+router.post('/email-otp/verify',
+  otpVerificationIpRateLimiter.middleware,
+  otpVerificationAccountRateLimiter.middleware,
+  async (req, res) => {
+    try {
+      return await createEmailOtpVerificationController({
+        userModel: req.app.get('userModel'),
+        otpStore: req.app.get('otpStore'),
+        otpSecret: req.app.get('otpSecret'),
+        establishAuthenticatedSession: req.app.get('establishAuthenticatedSession')
+      })(req, res);
+    } catch {
+      // Missing/invalid injected dependencies and unexpected failures remain generic.
+      return res.status(503).json({ ok: false, message: 'Unable to verify login code. Please try again later.' });
+    }
+  }
+);
 router.post('/register', registrationRateLimiter.middleware, imageUpload.single('profilePic'), noteController.createUser);
 router.post('/adduser', registrationRateLimiter.middleware, imageUpload.single('profilePic'), noteController.createUser);
 router.post('/settings/update', requireLogin, imageUpload.single('profilePic'), noteController.updateSettings);
@@ -99,6 +136,8 @@ function resetAuthRateLimiters() {
   loginAccountRateLimiter.reset();
   registrationRateLimiter.reset();
   otpRequestRateLimiter.reset();
+  otpVerificationIpRateLimiter.reset();
+  otpVerificationAccountRateLimiter.reset();
 }
 
 module.exports = router;

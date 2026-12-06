@@ -3,12 +3,17 @@ const express = require('express');
 const noteRoutes = require('./routes/noteRoutes');
 const { exposeSessionUser } = require('./middleware/auth');
 const { csrfProtection } = require('./middleware/csrf');
+const { establishAuthenticatedSession } = require('./services/sessionService');
+const { dbUser } = require('./models/noteModel');
 
 function createApp({
   sessionMiddleware,
   notificationCounts = new Map(),
   notifications = new Map(),
-  emailOtpService
+  emailOtpService,
+  userModel = dbUser,
+  otpStore,
+  otpSecret
 } = {}) {
   if (typeof sessionMiddleware !== 'function') {
     throw new TypeError('sessionMiddleware must be a function');
@@ -30,6 +35,10 @@ function createApp({
 
   app.set('io', null);
   app.set('emailOtpService', emailOtpService || null);
+  app.set('userModel', userModel);
+  app.set('otpStore', otpStore || null);
+  app.set('otpSecret', typeof otpSecret === 'string' && otpSecret.trim().length > 0 ? otpSecret : null);
+  app.set('establishAuthenticatedSession', establishAuthenticatedSession);
   app.set('notificationCounts', notificationCounts);
   app.set('notifications', notifications);
   app.set('view engine', 'ejs');
