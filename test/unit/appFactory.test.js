@@ -73,6 +73,16 @@ test('invalid session middleware values are rejected', () => {
   }
 });
 
+test('email OTP service injection validates requestOtp without constructing a provider', () => {
+  for (const emailOtpService of [null, {}, [], { requestOtp: null }, { requestOtp: 'x' }, 'service']) {
+    assert.throws(() => createApp({ sessionMiddleware: noOpSession, emailOtpService }), TypeError);
+  }
+
+  const emailOtpService = { async requestOtp() {} };
+  const app = createApp({ sessionMiddleware: noOpSession, emailOtpService });
+  assert.equal(app.get('emailOtpService'), emailOtpService);
+});
+
 test('factory construction does not start a server or require database configuration', () => {
   const app = createApp({ sessionMiddleware: noOpSession });
 

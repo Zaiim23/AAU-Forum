@@ -7,7 +7,8 @@ const { csrfProtection } = require('./middleware/csrf');
 function createApp({
   sessionMiddleware,
   notificationCounts = new Map(),
-  notifications = new Map()
+  notifications = new Map(),
+  emailOtpService
 } = {}) {
   if (typeof sessionMiddleware !== 'function') {
     throw new TypeError('sessionMiddleware must be a function');
@@ -15,7 +16,20 @@ function createApp({
 
   const app = express();
 
+  if (
+    emailOtpService !== undefined &&
+    (
+      emailOtpService === null ||
+      typeof emailOtpService !== 'object' ||
+      Array.isArray(emailOtpService) ||
+      typeof emailOtpService.requestOtp !== 'function'
+    )
+  ) {
+    throw new TypeError('emailOtpService must have a requestOtp() function');
+  }
+
   app.set('io', null);
+  app.set('emailOtpService', emailOtpService || null);
   app.set('notificationCounts', notificationCounts);
   app.set('notifications', notifications);
   app.set('view engine', 'ejs');
