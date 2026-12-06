@@ -36,9 +36,9 @@ test('formatDate treats null as epoch zero', () => {
   assert.equal(formatDate(null), formatDate(0));
 });
 
-test('requireLogin calls next and preserves legacy session user during transition', async () => {
-  const user = { _id: '0123456789abcdef01234567', Userid: 'test-user', username: 'Test User', semester: 'Student' };
-  const req = createRequest({ session: { user, legacyAuth: true } });
+test('requireLogin rejects obsolete non-minimal sessions', async () => {
+  const user = { _id: '0123456789abcdef01234567', username: 'Test User', semester: 'Student' };
+  const req = createRequest({ session: { user } });
   const res = createResponse();
   let nextCalls = 0;
 
@@ -46,11 +46,10 @@ test('requireLogin calls next and preserves legacy session user during transitio
     nextCalls += 1;
   });
 
-  assert.equal(nextCalls, 1);
-  assert.equal(req.user, user);
-  assert.equal(res.locals.currentUser, user);
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.renderCalls, []);
+  assert.equal(nextCalls, 0);
+  assert.equal(req.user, null);
+  assert.equal(res.locals.currentUser, null);
+  assert.equal(res.statusCode, 401);
 });
 
 test('requireLogin rejects missing or falsy session users', async () => {
@@ -210,40 +209,12 @@ test('requireLogin handles database errors without exposing internal details', a
   assert.ok(!JSON.stringify(res.renderCalls).includes('secret Mongo error details'));
 });
 
-test('exposeSessionUser exposes an explicitly marked legacy user and notification data', async () => {
-  const user = {
-    _id: OBJECT_ID,
-    Userid: 'test-user',
-    username: 'Test User',
-    semester: 'Student'
-  };
-  const notification = { id: 'notification-1', text: 'hello' };
+test('exposeSessionUser uses zero session notification count when the map has no count', async t => {
+  const user = verifiedUser(0);
+  const findById = t.mock.method(dbUser, 'findById', async () => user);
+  t.after(() => findById.mock.restore());
   const req = createRequest({
-    session: { user, notificationCount: 99, legacyAuth: true },
-    app: createApp({
-      notificationCounts: new Map([[OBJECT_ID, 3]]),
-      notifications: new Map([[OBJECT_ID, [notification]]])
-    })
-  });
-  const res = createResponse();
-  let nextCalls = 0;
-
-  await exposeSessionUser(req, res, () => {
-    nextCalls += 1;
-  });
-
-  assert.equal(nextCalls, 1);
-  assert.equal(req.user, user);
-  assert.equal(res.locals.currentUser, user);
-  assert.equal(res.locals.notificationCount, 3);
-  assert.deepEqual(res.locals.notifications, [notification]);
-  assert.equal(res.locals.formatDate, formatDate);
-});
-
-test('exposeSessionUser uses zero session notification count when the map has no count', async () => {
-  const user = { _id: OBJECT_ID, Userid: 'test-user', username: 'Test User', semester: 'Student' };
-  const req = createRequest({
-    session: { user, notificationCount: 4, legacyAuth: true },
+    session: { user: { _id: OBJECT_ID, sessionVersion: 0 }, notificationCount: 4 },
     app: createApp({
       notificationCounts: new Map(),
       notifications: new Map()
@@ -257,10 +228,12 @@ test('exposeSessionUser uses zero session notification count when the map has no
   assert.deepEqual(res.locals.notifications, []);
 });
 
-test('exposeSessionUser does not use session fallback when map count is zero', async () => {
-  const user = { _id: OBJECT_ID, Userid: 'test-user', username: 'Test User', semester: 'Student' };
+test('exposeSessionUser does not use session fallback when map count is zero', async t => {
+  const user = verifiedUser(0);
+  const findById = t.mock.method(dbUser, 'findById', async () => user);
+  t.after(() => findById.mock.restore());
   const req = createRequest({
-    session: { user, notificationCount: 4, legacyAuth: true },
+    session: { user: { _id: OBJECT_ID, sessionVersion: 0 }, notificationCount: 4 },
     app: createApp({
       notificationCounts: new Map([[OBJECT_ID, 0]]),
       notifications: new Map()
@@ -292,7 +265,7 @@ test('exposeSessionUser exposes no user data without a session user', async () =
 
 test('exposeSessionUser does not expose invalid session users', async () => {
   const user = { username: 'No ObjectId' };
-  const req = createRequest({ session: { user, legacyAuth: true } });
+  const req = createRequest({ session: { user } });
   const res = createResponse();
 
   await exposeSessionUser(req, res, () => {});
@@ -303,15 +276,14 @@ test('exposeSessionUser does not expose invalid session users', async () => {
   assert.deepEqual(res.locals.notifications, []);
 });
 
-test('minimal session with additional properties cannot fall back to legacy authentication', async () => {
+test('minimal session with additional properties is rejected', async () => {
   const sessionUser = {
     _id: OBJECT_ID,
     sessionVersion: 0,
-    Userid: 'test-user',
     username: 'Test User',
     semester: 'Student'
   };
-  const req = createRequest({ session: { user: sessionUser, legacyAuth: true } });
+  const req = createRequest({ session: { user: sessionUser } });
   const res = createResponse();
   let nextCalls = 0;
 
@@ -322,17 +294,15 @@ test('minimal session with additional properties cannot fall back to legacy auth
   assert.equal(req.user, null);
 });
 
-test('malformed minimal session cannot fall back to legacy authentication', async () => {
+test('malformed minimal session is rejected', async () => {
   const req = createRequest({
     session: {
       user: {
         _id: OBJECT_ID,
         sessionVersion: 'not-a-version',
-        Userid: 'test-user',
         username: 'Test User',
         semester: 'Student'
-      },
-      legacyAuth: true
+      }
     }
   });
   const res = createResponse();
@@ -344,49 +314,8 @@ test('malformed minimal session cannot fall back to legacy authentication', asyn
   assert.equal(res.statusCode, 401);
 });
 
-test('legacy session requires explicit marker and expected legacy user fields', async () => {
-  const legacyUser = {
-    _id: OBJECT_ID,
-    Userid: 'test-user',
-    username: 'Test User',
-    semester: 'Student'
-  };
-
-  // Without the marker, a legacy-looking snapshot is rejected.
-  {
-    const req = createRequest({ session: { user: legacyUser } });
-    const res = createResponse();
-    let nextCalls = 0;
-    await requireLogin(req, res, () => { nextCalls += 1; });
-    assert.equal(nextCalls, 0);
-    assert.equal(res.statusCode, 401);
-  }
-
-  // Marker but missing expected legacy field is rejected.
-  for (const field of ['Userid', 'username', 'semester']) {
-    const user = { ...legacyUser };
-    delete user[field];
-    const req = createRequest({ session: { user, legacyAuth: true } });
-    const res = createResponse();
-    let nextCalls = 0;
-    await requireLogin(req, res, () => { nextCalls += 1; });
-    assert.equal(nextCalls, 0, field);
-    assert.equal(res.statusCode, 401);
-  }
-
-  // Explicit marker plus expected legacy fields is preserved.
-  {
-    const req = createRequest({ session: { user: legacyUser, legacyAuth: true } });
-    const res = createResponse();
-    let nextCalls = 0;
-    await requireLogin(req, res, () => { nextCalls += 1; });
-    assert.equal(nextCalls, 1);
-  }
-});
-
 test('exposeSessionUser hydrates valid minimal sessions from fresh MongoDB user', async t => {
   const freshUser = verifiedUser(2, {
-    Userid: 'student-42',
     username: 'Fresh User',
     semester: 'Student',
     profilePic: '/uploads/fresh.png',

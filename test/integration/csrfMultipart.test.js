@@ -32,7 +32,7 @@ test('multipart uploads are rejected before Multer writes files when X-CSRF-Toke
   try {
     for (const headerToken of [undefined, 'invalid-token', 'b'.repeat(64)]) {
       const form = new FormData();
-      form.append('Userid', 'multipart-user');
+      form.append('email', 'multipart@example.com');
       form.append('username', 'Multipart User');
       form.append('semester', 'Student');
       form.append('_csrf', TEST_CSRF_TOKEN); // body _csrf alone is insufficient for multipart

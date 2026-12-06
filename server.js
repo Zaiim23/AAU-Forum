@@ -2,7 +2,6 @@ require('dotenv').config();
 
 const http = require('http');
 const session = require('express-session');
-const mongoose = require('mongoose');
 const { Server } = require('socket.io');
 const connectDatabase = require('./config/database');
 const { Conversation, dbUser } = require('./models/noteModel');
@@ -13,8 +12,7 @@ const {
   getSessionSecret,
   isProduction,
   sessionCookieOptions,
-  isMinimalSessionUser,
-  isLegacySessionUser
+  isMinimalSessionUser
 } = require(require('node:path').join(__dirname, 'services', 'sessionService'));
 
 const production = isProduction(process.env);
@@ -36,28 +34,21 @@ const io = new Server(server);
 app.set('io', io);
 
 io.engine.use(sessionMiddleware);
-// TEMPORARY LEGACY COMPATIBILITY: same legacy/minimal distinction as HTTP middleware; always validate against MongoDB.
 async function authenticateSocket(socket) {
   const session = socket.request.session;
   const sessionUser = session?.user;
   if (!sessionUser) return null;
 
   try {
-    const userId = sessionUser._id?.toString?.();
-    if (!userId || !mongoose.isValidObjectId(userId)) return null;
+    if (!isMinimalSessionUser(sessionUser)) return null;
+    const userId = sessionUser._id.toString();
 
     const user = await dbUser.findById(userId);
     if (!user) return null;
-
-    if (isMinimalSessionUser(sessionUser)) {
-      if (user.emailVerified !== true) return null;
-      if (!Number.isSafeInteger(user.sessionVersion) || user.sessionVersion < 0) return null;
-      if (user.sessionVersion !== sessionUser.sessionVersion) return null;
-      return user;
-    }
-
-    if (isLegacySessionUser(session, sessionUser)) return user;
-    return null;
+    if (user.emailVerified !== true) return null;
+    if (!Number.isSafeInteger(user.sessionVersion) || user.sessionVersion < 0) return null;
+    if (user.sessionVersion !== sessionUser.sessionVersion) return null;
+    return user;
   } catch {
     // Do not expose database errors or internal details to socket clients.
     return null;

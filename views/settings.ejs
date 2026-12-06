@@ -16,7 +16,7 @@
                 </a>
                 <div>
                     <strong><%= currentUser.username %></strong>
-                    <small>UserID: <%= currentUser.Userid %></small>
+                    <small><%= currentUser.semester %></small>
                 </div>
             </div>
 
@@ -29,11 +29,6 @@
 
             <form class="stack-form" method="POST" action="/settings/update" enctype="multipart/form-data">
                 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-                <label>UserID
-                    <input class="locked-field" value="<%= currentUser.Userid %>" readonly disabled>
-                </label>
-                <small class="muted">UserID cannot be changed. You can change your displayed name below.</small>
-
                 <label>Name
                     <input name="username" placeholder="Your name" value="<%= currentUser.username %>" required>
                 </label>

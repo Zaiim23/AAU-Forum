@@ -1,11 +1,7 @@
 'use strict';
 
-const mongoose = require('mongoose');
 const { dbUser } = require('../models/noteModel');
-const {
-  isMinimalSessionUser,
-  isLegacySessionUser
-} = require('../services/sessionService');
+const { isMinimalSessionUser } = require('../services/sessionService');
 
 function formatDate(value) {
   const date = new Date(value);
@@ -36,9 +32,6 @@ async function resolveMinimalSessionUser(req, sessionUser) {
   }
 
   const userId = sessionUser._id.toString();
-  if (!mongoose.isValidObjectId(userId)) {
-    return { key: null, user: null, error: null };
-  }
 
   const key = sessionUserKey(sessionUser);
   const cached = req[SESSION_USER_RESOLUTION];
@@ -69,8 +62,6 @@ async function exposeSessionUser(req, res, next) {
     if (isMinimalSessionUser(sessionUser)) {
       const resolution = await resolveMinimalSessionUser(req, sessionUser);
       currentUser = resolution.user;
-    } else if (isLegacySessionUser(req.session, sessionUser)) {
-      currentUser = sessionUser;
     }
   } catch {
     // Authentication hydration must never expose internal details or turn public requests into errors.
@@ -112,14 +103,6 @@ async function requireLogin(req, res, next) {
 
     req.user = resolution.user;
     res.locals.currentUser = resolution.user;
-    return next();
-  }
-
-  // TEMPORARY LEGACY COMPATIBILITY: current non-OTP routes still populate req.session.user.
-  // The new minimal session representation is always validated against MongoDB above.
-  if (isLegacySessionUser(req.session, sessionUser)) {
-    req.user = sessionUser;
-    res.locals.currentUser = sessionUser;
     return next();
   }
 

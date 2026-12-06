@@ -1,7 +1,6 @@
 const mongoose = require('mongoose');
 const { tPost, dbUser, Conversation, Event, Poll } = require('../models/noteModel');
-const sessionService = require('../services/sessionService');
-const { destroySession } = sessionService;
+const { destroySession } = require('../services/sessionService');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 
 function tagsFrom(value) {
@@ -105,25 +104,6 @@ exports.getPolls = async (req, res) => {
     });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load polls.' });
-  }
-};
-
-exports.logIn = async (req, res) => {
-  try {
-    const Userid = String(req.body.Userid || '').trim();
-    const user = await dbUser.findOne({ Userid });
-    if (!user) return res.status(401).render('login', { error: 'UserID not found.', Userid });
-    // TEMPORARY LEGACY USERID COMPATIBILITY: hardened session establishment; removed when OTP auth replaces UserID auth.
-    const userId = user._id.toString();
-    const existingNotifications = req.app.get('notifications').get(userId) || [];
-    const notificationCount = existingNotifications.length;
-    await sessionService.establishLegacyAuthenticatedSession(req.session, user, { notificationCount });
-    req.user = user;
-    req.app.get('notificationCounts').set(userId, notificationCount);
-    // Redirect only after the session ID has been regenerated and the session saved.
-    res.redirect('/');
-  } catch (error) {
-    res.status(500).render('error', { error: 'Unable to log in.' });
   }
 };
 

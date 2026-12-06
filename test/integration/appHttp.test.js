@@ -24,6 +24,7 @@ function createTestSessionMiddleware(session = {}) {
 
 function createIsolatedApp(session = {}) {
   const app = createApp({ sessionMiddleware: createTestSessionMiddleware(session) });
+  // Offline mock for minimal-session hydration; no MongoDB is used.
   app.set('io', { to() { return { emit() {} }; } });
   return app;
 }
@@ -47,15 +48,8 @@ async function withServer(app, callback) {
 }
 
 const authenticatedSession = {
-  legacyAuth: true,
-  user: {
-    _id: '0123456789abcdef01234567',
-    Userid: 'test',
-    username: 'Test User',
-    semester: '1st semester student',
-    profilePic: null,
-    bio: ''
-  }
+  user: { _id: '0123456789abcdef01234567', sessionVersion: 0 },
+  // A mocked MongoDB user is used by requireLogin.
 };
 
 test('public login and registration pages return real HTML without database access', async () => {
@@ -111,19 +105,31 @@ test('protected routes reject unauthenticated HTTP requests', async () => {
   });
 });
 
-test('protected page allows authenticated test session without a database', async () => {
+test('protected page allows authenticated test session with mocked database hydration', async t => {
   const app = createIsolatedApp(authenticatedSession);
+  const findById = t.mock.method(dbUser, 'findById', async () => ({
+    _id: '0123456789abcdef01234567',
+    username: 'Test User',
+    semester: '1st semester student',
+    profilePic: null,
+    bio: '',
+    emailVerified: true,
+    sessionVersion: 0
+  }));
+  t.after(() => findById.mock.restore());
 
   await withServer(app, async url => {
     const response = await fetch(`${url}/settings`);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /UserID: test/);
+    assert.match(await response.text(), /Test User/);
   });
 });
 
 test('GET /MyPosts uses real requireLogin middleware and mocked post loading', async t => {
   const app = createIsolatedApp(authenticatedSession);
+  const findById = t.mock.method(dbUser, 'findById', async () => ({ _id: '0123456789abcdef01234567', emailVerified: true, sessionVersion: 0 }));
   const find = t.mock.method(tPost, 'find', () => chainResult([]));
+  t.after(() => findById.mock.restore());
   t.after(() => find.mock.restore());
 
   await withServer(app, async url => {
@@ -192,9 +198,11 @@ test('public post route redirects when mocked post is not found', async t => {
 
 test('authenticated invalid comment type returns HTTP 400 through real routing', async t => {
   const app = createIsolatedApp(authenticatedSession);
+  const findUser = t.mock.method(dbUser, 'findById', async () => ({ _id: '0123456789abcdef01234567', emailVerified: true, sessionVersion: 0 }));
   const findById = t.mock.method(tPost, 'findById', async () => {
     throw new Error('should not query');
   });
+  t.after(() => findUser.mock.restore());
   t.after(() => findById.mock.restore());
 
   await withServer(app, async url => {

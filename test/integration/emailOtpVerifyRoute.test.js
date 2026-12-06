@@ -96,7 +96,7 @@ test('POST /email-otp/verify awaits real session persistence and stores only _id
     assert.deepEqual(Object.keys(savedUser).sort(), ['_id', 'sessionVersion']);
     assert.ok(!('emailNormalized' in savedUser));
     assert.ok(!('emailVerified' in savedUser));
-    assert.ok(!('legacyAuth' in savedSessions[0]));
+    assert.ok(!('extra' in savedSessions[0]));
     assert.ok(!('otp' in savedUser));
     assert.ok(!('otpHash' in savedUser));
   } finally {

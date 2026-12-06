@@ -9,9 +9,7 @@ const {
   SESSION_MAX_AGE_MS,
   SESSION_SECRET_MIN_LENGTH,
   establishAuthenticatedSession,
-  establishLegacyAuthenticatedSession,
   isMinimalSessionUser,
-  isLegacySessionUser,
   destroySession,
   getSessionSecret,
   isProduction,
@@ -268,7 +266,6 @@ test('establishAuthenticatedSession rejects invalid ObjectIds before session reg
     let saveCalls = 0;
     const session = {
       user: { _id: 'old-user', sessionVersion: 9 },
-      legacyAuth: false,
       regenerate(callback) { regenerateCalls += 1; callback(null); },
       save(callback) { saveCalls += 1; callback(null); }
     };
@@ -352,314 +349,24 @@ test('destroySession rejects invalid req/res and missing session', async () => {
   await assert.rejects(() => destroySession({ session: {} }, res), TypeError);
 });
 
-const LEGACY_OBJECT_ID = new mongoose.Types.ObjectId().toString();
-
-function legacyUser(overrides = {}) {
-  return {
-    _id: LEGACY_OBJECT_ID,
-    Userid: 'student-42',
-    username: 'Test User',
-    semester: 'Student',
-    bio: 'hello',
-    sessionVersion: 7,
-    ...overrides
-  };
-}
-
-function legacySession() {
-  return {
-    user: { _id: 'old', Userid: 'old' },
-    legacyAuth: false,
-    regenerate(callback) { callback(null); },
-    save(callback) { callback(null); }
-  };
-}
-
-test('establishLegacyAuthenticatedSession rejects invalid user data before session regeneration', async () => {
-  const invalidUsers = [
-    null,
-    undefined,
-    'user',
-    [],
-    {},
-    legacyUser({ _id: undefined }),
-    legacyUser({ _id: null }),
-    legacyUser({ _id: '' }),
-    legacyUser({ _id: 'not-an-object-id' }),
-    legacyUser({ _id: '0123456789ab' }),
-    legacyUser({ _id: '0123456789abcdef0123456' }),
-    legacyUser({ _id: '0123456789abcdef012345678' }),
-    legacyUser({ _id: { toString() { return LEGACY_OBJECT_ID; } } }),
-    legacyUser({ Userid: undefined }),
-    legacyUser({ Userid: '' }),
-    legacyUser({ Userid: '   ' }),
-    legacyUser({ username: undefined }),
-    legacyUser({ username: '' }),
-    legacyUser({ username: '   ' }),
-    legacyUser({ semester: undefined }),
-    legacyUser({ semester: '' }),
-    legacyUser({ semester: '   ' })
-  ];
-
-  for (const user of invalidUsers) {
-    let regenerateCalls = 0;
-    let saveCalls = 0;
-    const session = {
-      regenerate(callback) { regenerateCalls += 1; callback(null); },
-      save(callback) { saveCalls += 1; callback(null); }
-    };
-
-    await assert.rejects(() => establishLegacyAuthenticatedSession(session, user), TypeError);
-    assert.equal(regenerateCalls, 0);
-    assert.equal(saveCalls, 0);
-    assert.ok(!('user' in session));
-    assert.ok(!('legacyAuth' in session));
-  }
-});
-
-test('establishLegacyAuthenticatedSession regenerates before assigning authenticated data and awaits save', async () => {
-  const order = [];
-  const saved = [];
-  const session = {
-    user: { _id: 'old-user', Userid: 'old' },
-    legacyAuth: false,
-    regenerate(callback) {
-      order.push('regenerate');
-      // Authenticated data is not assigned before regeneration completes.
-      assert.ok(!('user' in session) || session.user === undefined || session.user._id === 'old-user');
-      setImmediate(() => {
-        order.push('regenerate-end');
-        callback(null);
-      });
-    },
-    save(callback) {
-      order.push('save-start');
-      saved.push({ user: session.user, legacyAuth: session.legacyAuth, notificationCount: session.notificationCount });
-      setImmediate(() => {
-        order.push('save-end');
-        callback(null);
-      });
-    }
-  };
-
-  const user = legacyUser();
-  const original = JSON.parse(JSON.stringify(user));
-  await establishLegacyAuthenticatedSession(session, user, { notificationCount: 3 });
-
-  assert.deepEqual(order, ['regenerate', 'regenerate-end', 'save-start', 'save-end']);
-  assert.equal(session.legacyAuth, true);
-  assert.equal(session.notificationCount, 3);
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].legacyAuth, true);
-  assert.equal(saved[0].notificationCount, 3);
-  assert.equal(saved[0].user.Userid, 'student-42');
-  // Snapshot, not a live reference; original user object is not mutated.
-  assert.notEqual(session.user, user);
-  assert.deepEqual(JSON.parse(JSON.stringify(user)), original);
-  // Legacy snapshot never carries sessionVersion, keeping it strictly separate from minimal sessions.
-  assert.ok(!('sessionVersion' in session.user));
-  assert.equal(session.user.bio, 'hello');
-  assert.equal(isMinimalSessionUser(session.user), false);
-});
-
-test('legacy session regeneration never reuses old CSRF token', async () => {
-  const oldToken = 'c'.repeat(64);
-  const session = {
-    csrfToken: oldToken,
-    user: { _id: 'old-user', Userid: 'old' },
-    regenerate(callback) { delete session.csrfToken; delete session.user; callback(null); },
-    save(callback) { callback(null); }
-  };
-
-  await establishLegacyAuthenticatedSession(session, legacyUser());
-
-  assert.notEqual(session.csrfToken, oldToken);
-  assert.match(session.csrfToken, /^[a-f0-9]{64}$/);
-  assert.equal(session.legacyAuth, true);
-});
-
-test('establishLegacyAuthenticatedSession stores notification count only when supplied', async () => {
-  const session = legacySession();
-  await establishLegacyAuthenticatedSession(session, legacyUser());
-  assert.ok(!('notificationCount' in session));
-
-  const session2 = legacySession();
-  await establishLegacyAuthenticatedSession(session2, legacyUser(), { notificationCount: 0 });
-  assert.equal(session2.notificationCount, 0);
-});
-
-test('establishLegacyAuthenticatedSession propagates regeneration errors and does not save or assign', async () => {
-  let saveCalls = 0;
-  const session = {
-    regenerate(callback) { callback(new Error('regeneration failed')); },
-    save(callback) { saveCalls += 1; callback(null); }
-  };
-
-  await assert.rejects(() => establishLegacyAuthenticatedSession(session, legacyUser()), /regeneration failed/);
-  assert.equal(saveCalls, 0);
-  assert.ok(!('user' in session));
-  assert.ok(!('legacyAuth' in session));
-});
-
-test('establishLegacyAuthenticatedSession propagates save errors', async () => {
-  const session = {
-    regenerate(callback) { callback(null); },
-    save(callback) { callback(new Error('save failed')); }
-  };
-
-  await assert.rejects(() => establishLegacyAuthenticatedSession(session, legacyUser()), /save failed/);
-});
-
-test('establishLegacyAuthenticatedSession rejects invalid session and notification count before regeneration', async () => {
-  const invalidSessions = [
-    null,
-    undefined,
-    {},
-    { save(callback) { callback(null); } },
-    { regenerate(callback) { callback(null); } },
-    { regenerate: null, save(callback) { callback(null); } },
-    { regenerate(callback) { callback(null); }, save: null }
-  ];
-
-  for (const session of invalidSessions) {
-    await assert.rejects(() => establishLegacyAuthenticatedSession(session, legacyUser()), TypeError);
-  }
-
-  for (const notificationCount of [-1, 1.5, NaN, Infinity, '1', null]) {
-    let regenerateCalls = 0;
-    const session = { regenerate(callback) { regenerateCalls += 1; callback(null); }, save(callback) { callback(null); } };
-    await assert.rejects(() => establishLegacyAuthenticatedSession(session, legacyUser(), { notificationCount }), TypeError);
-    assert.equal(regenerateCalls, 0);
-  }
-});
 
 test('isMinimalSessionUser accepts exactly _id and sessionVersion with valid values only', () => {
-  assert.equal(isMinimalSessionUser({ _id: LEGACY_OBJECT_ID, sessionVersion: 0 }), true);
-  assert.equal(isMinimalSessionUser({ _id: new mongoose.Types.ObjectId(LEGACY_OBJECT_ID), sessionVersion: 4 }), true);
-
+  assert.equal(isMinimalSessionUser({ _id: VALID_OBJECT_ID, sessionVersion: 0 }), true);
+  assert.equal(isMinimalSessionUser({ _id: new mongoose.Types.ObjectId(VALID_OBJECT_ID), sessionVersion: 4 }), true);
   for (const user of [
-    null,
-    undefined,
-    {},
-    'x',
-    [],
-    { _id: LEGACY_OBJECT_ID },
+    null, undefined, {}, 'x', [],
+    { _id: VALID_OBJECT_ID },
     { sessionVersion: 0 },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: -1 },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: 1.5 },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: '0' },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: true },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: NaN },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: Number.MAX_SAFE_INTEGER + 1 },
+    { _id: VALID_OBJECT_ID, sessionVersion: -1 },
+    { _id: VALID_OBJECT_ID, sessionVersion: 1.5 },
+    { _id: VALID_OBJECT_ID, sessionVersion: '0' },
+    { _id: VALID_OBJECT_ID, sessionVersion: true },
+    { _id: VALID_OBJECT_ID, sessionVersion: NaN },
+    { _id: VALID_OBJECT_ID, sessionVersion: Number.MAX_SAFE_INTEGER + 1 },
     { _id: '', sessionVersion: 0 },
     { _id: 'not-an-object-id', sessionVersion: 0 },
-    { _id: '0123456789ab', sessionVersion: 0 },
-    { _id: '0123456789abcdef0123456', sessionVersion: 0 },
-    { _id: '0123456789abcdef012345678', sessionVersion: 0 },
-    { _id: { toString() { return LEGACY_OBJECT_ID; } }, sessionVersion: 0 },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: 0, username: 'x' },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: 0, Userid: 'x', username: 'x', semester: 'x' },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: 0, extra: true },
-    { _id: LEGACY_OBJECT_ID, sessionVersion: 0, legacyAuth: true }
-  ]) {
-    assert.equal(isMinimalSessionUser(user), false, JSON.stringify(user));
-  }
-});
-
-test('isLegacySessionUser requires explicit marker and expected legacy fields, never minimal fallback', () => {
-  const session = { legacyAuth: true };
-  const legacy = {
-    _id: LEGACY_OBJECT_ID,
-    Userid: 'student-42',
-    username: 'Test User',
-    semester: 'Student'
-  };
-
-  assert.equal(isLegacySessionUser(session, legacy), true);
-  // Arbitrary extra legacy fields are allowed but do not create legacy auth by themselves.
-  assert.equal(isLegacySessionUser(session, { ...legacy, bio: 'hi', emailVerified: true }), true);
-
-  // Marker required.
-  assert.equal(isLegacySessionUser({}, legacy), false);
-  assert.equal(isLegacySessionUser({ legacyAuth: false }, legacy), false);
-  assert.equal(isLegacySessionUser({ legacyAuth: 'true' }, legacy), false);
-  assert.equal(isLegacySessionUser(null, legacy), false);
-
-  // Expected legacy fields required.
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: undefined }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: 'not-an-object-id' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: '0123456789ab' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: '0123456789abcdef0123456' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: '0123456789abcdef012345678' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, _id: { toString() { return LEGACY_OBJECT_ID; } } }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, Userid: '' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, username: '' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, semester: '' }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, Userid: undefined }), false);
-
-  // Minimal sessions never fall back to legacy.
-  assert.equal(isLegacySessionUser(session, { _id: LEGACY_OBJECT_ID, sessionVersion: 0 }), false);
-  // Minimal session with additional properties cannot fall back to legacy.
-  assert.equal(isLegacySessionUser(session, { _id: LEGACY_OBJECT_ID, sessionVersion: 0, ...legacy }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, sessionVersion: 0 }), false);
-  assert.equal(isLegacySessionUser(session, { ...legacy, sessionVersion: 'x' }), false);
-});
-
-test('establishLegacyAuthenticatedSession uses explicit legacy snapshot whitelist', async () => {
-  const order = [];
-  const session = {
-    regenerate(callback) { callback(null); },
-    save(callback) { callback(null); }
-  };
-  const user = legacyUser({
-    profilePic: '/uploads/avatar.png',
-    bio: '  keep bio verbatim  ',
-    createdAt: new Date('2020-01-01T00:00:00.000Z'),
-    updatedAt: new Date('2021-01-01T00:00:00.000Z'),
-    emailNormalized: 'student@example.com',
-    emailVerified: true,
-    emailVerifiedAt: new Date('2022-01-01T00:00:00.000Z'),
-    password: 'secret',
-    Password: 'secret',
-    passwordHash: 'secret',
-    otp: '123456',
-    otpHash: Buffer.alloc(32),
-    otpSecret: 'secret',
-    emailOtp: '123456',
-    __v: 99,
-    sessionVersion: 7,
-    arbitrary: { nested: true },
-    extra: 'nope'
-  });
-
-  await establishLegacyAuthenticatedSession(session, user, { notificationCount: 1 });
-
-  assert.deepEqual(Object.keys(session.user).sort(), ['Userid', '_id', 'bio', 'profilePic', 'semester', 'username'].sort());
-  assert.deepEqual(session.user, {
-    _id: LEGACY_OBJECT_ID,
-    Userid: 'student-42',
-    username: 'Test User',
-    semester: 'Student',
-    profilePic: '/uploads/avatar.png',
-    bio: '  keep bio verbatim  '
-  });
-  assert.equal(session.legacyAuth, true);
-  assert.equal(session.notificationCount, 1);
-  assert.ok(!('sessionVersion' in session.user));
-  assert.ok(!('emailVerified' in session.user));
-  assert.ok(!('emailVerifiedAt' in session.user));
-  assert.ok(!('emailNormalized' in session.user));
-  assert.ok(!('password' in session.user));
-  assert.ok(!('Password' in session.user));
-  assert.ok(!('passwordHash' in session.user));
-  assert.ok(!('otp' in session.user));
-  assert.ok(!('otpHash' in session.user));
-  assert.ok(!('otpSecret' in session.user));
-  assert.ok(!('emailOtp' in session.user));
-  assert.ok(!('__v' in session.user));
-  assert.ok(!('createdAt' in session.user));
-  assert.ok(!('updatedAt' in session.user));
-  assert.ok(!('arbitrary' in session.user));
-  assert.ok(!('extra' in session.user));
-  assert.ok(!order.length);
+    { _id: VALID_OBJECT_ID, sessionVersion: 0, username: 'x' },
+    { _id: VALID_OBJECT_ID, sessionVersion: 0, extra: true },
+    { _id: VALID_OBJECT_ID, sessionVersion: 0, extra: true }
+  ]) assert.equal(isMinimalSessionUser(user), false);
 });

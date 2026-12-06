@@ -27,8 +27,20 @@ const CONVERSATION_ID = 'conversation-1';
 
 function noop() {}
 
-function createSocketTestServer(conversationFinder) {
+function notifyUserLookupWaiters(userLookupCompletions, userLookupCalls, userLookupWaiters) {
+  const pending = userLookupWaiters.splice(0);
+  for (const waiter of pending) {
+    if (userLookupCompletions >= waiter.count) waiter.resolve(userLookupCalls[waiter.count - 1]);
+    else userLookupWaiters.push(waiter);
+  }
+}
+
+function createSocketTestServer(conversationFinder, dbUserFinder) {
   const app = express();
+  let userFinder = dbUserFinder;
+  const userLookupCalls = [];
+  const userLookupWaiters = [];
+  let userLookupCompletions = 0;
   const conversationCalls = [];
   const conversationCallWaiters = [];
   const Conversation = {
@@ -54,14 +66,20 @@ function createSocketTestServer(conversationFinder) {
         Conversation,
         dbUser: {
           async findById(id) {
-            return {
-              _id: id,
-              Userid: 'test-user',
-              username: 'Test User',
-              semester: 'Student',
-              emailVerified: true,
-              sessionVersion: 0
-            };
+            userLookupCalls.push(id);
+            try {
+              if (userFinder) return await userFinder(id);
+              return {
+                _id: id,
+                username: 'Test User',
+                semester: 'Student',
+                emailVerified: true,
+                sessionVersion: 0
+              };
+            } finally {
+              userLookupCompletions += 1;
+              notifyUserLookupWaiters(userLookupCompletions, userLookupCalls, userLookupWaiters);
+            }
           }
         }
       };
@@ -91,6 +109,17 @@ function createSocketTestServer(conversationFinder) {
     server: sandbox.module.exports.server,
     io: sandbox.module.exports.io,
     conversationCalls,
+    userLookupCalls,
+    waitForUserLookup(count = 1) {
+      return new Promise(resolve => {
+        if (userLookupCompletions >= count) {
+          resolve(userLookupCalls[count - 1]);
+          return;
+        }
+        userLookupWaiters.push({ count, resolve });
+      });
+    },
+    setUserFinder(finder) { userFinder = finder; },
     waitForConversationCall(count = 1) {
       return new Promise(resolve => {
         if (conversationCalls.length >= count) {
@@ -122,8 +151,8 @@ async function closeServer(server) {
   });
 }
 
-async function startSocketTestServer(conversationFinder) {
-  const { app, server, io, conversationCalls, waitForConversationCall } = createSocketTestServer(conversationFinder);
+async function startSocketTestServer(conversationFinder, dbUserFinder) {
+  const { app, server, io, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, waitForConversationCall } = createSocketTestServer(conversationFinder, dbUserFinder);
   const clients = new Set();
   let testUserId = null;
 
@@ -195,7 +224,7 @@ async function startSocketTestServer(conversationFinder) {
     await closeServer(server);
   }
 
-  return { app, server, io, url, conversationCalls, waitForConversationCall, setSession, connect, connectAuthenticated, close };
+  return { app, server, io, url, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, waitForConversationCall, setSession, connect, connectAuthenticated, close };
 }
 
 async function settleImmediate() {
@@ -417,90 +446,87 @@ test('notifications:remove removes only the requested notification id for curren
   }
 });
 
-test('Socket.IO applies the same legacy/minimal session distinction', async () => {
-  // Minimal session with additional properties cannot fall back to legacy socket auth.
-  {
-    const testServer = await startSocketTestServer();
-    try {
-      testServer.io.engine.use((req, res, next) => {
-        req.session.user = {
-          _id: USER_ID,
-          sessionVersion: 0,
-          Userid: 'test-user',
-          username: 'Test User',
-          semester: 'Student'
-        };
-        req.session.legacyAuth = true;
-        next();
-      });
-
-      let notificationsInitReceived = false;
-      const client = testServer.connect();
-      client.on('notifications:init', () => { notificationsInitReceived = true; });
-      await once(client, 'connect');
-      await settleImmediate();
-
-      assert.equal(notificationsInitReceived, false);
-      const serverSocket = testServer.io.sockets.sockets.get(client.id);
-      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
-    } finally {
-      await testServer.close();
-    }
+test('Socket.IO rejects obsolete non-minimal sessions', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.io.engine.use((req, res, next) => {
+      req.session.user = { _id: USER_ID, sessionVersion: 0, username: 'Test User' };
+      next();
+    });
+    let notificationsInitReceived = false;
+    const client = testServer.connect();
+    client.on('notifications:init', () => { notificationsInitReceived = true; });
+    await once(client, 'connect');
+    await settleImmediate();
+    assert.equal(notificationsInitReceived, false);
+    assert.equal(testServer.io.sockets.sockets.get(client.id).rooms.has(`user:${USER_ID}`), false);
+  } finally {
+    await testServer.close();
   }
+});
 
-  // Legacy socket requires explicit marker + expected legacy user fields.
-  {
-    const testServer = await startSocketTestServer();
-    try {
-      testServer.io.engine.use((req, res, next) => {
-        req.session.user = {
-          _id: USER_ID,
-          Userid: 'test-user',
-          username: 'Test User',
-          semester: 'Student'
-        };
-        req.session.legacyAuth = true;
-        next();
-      });
+test('Socket.IO rejects a freshly loaded database user whose emailVerified is not true', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.setUserFinder(async id => ({ _id: id, emailVerified: false, sessionVersion: 0 }));
+    let notificationsInitReceived = false;
+    const client = await testServer.connectAuthenticated(USER_ID, {}, connected => {
+      connected.on('notifications:init', () => { notificationsInitReceived = true; });
+    });
+    await testServer.waitForUserLookup();
+    // Let the authentication continuation run before inspecting rooms or events.
+    await settleImmediate();
 
-      let notificationsInit;
-      const client = testServer.connect();
-      notificationsInit = once(client, 'notifications:init');
-      await once(client, 'connect');
-      await notificationsInit;
-
-      const serverSocket = testServer.io.sockets.sockets.get(client.id);
-      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), true);
-    } finally {
-      await testServer.close();
-    }
+    assert.equal(testServer.userLookupCalls.length, 1);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    assert.ok(serverSocket);
+    assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
+    assert.equal(notificationsInitReceived, false);
+  } finally {
+    await testServer.close();
   }
+});
 
-  // Legacy-looking socket without explicit marker is rejected.
-  {
-    const testServer = await startSocketTestServer();
-    try {
-      testServer.io.engine.use((req, res, next) => {
-        req.session.user = {
-          _id: USER_ID,
-          Userid: 'test-user',
-          username: 'Test User',
-          semester: 'Student'
-        };
-        next();
-      });
+test('Socket.IO rejects a database user whose sessionVersion differs from the session', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.setUserFinder(async id => ({ _id: id, emailVerified: true, sessionVersion: 1 }));
+    let notificationsInitReceived = false;
+    const client = await testServer.connectAuthenticated(USER_ID, {}, connected => {
+      connected.on('notifications:init', () => { notificationsInitReceived = true; });
+    });
+    await testServer.waitForUserLookup();
+    // Let the authentication continuation run before inspecting rooms or events.
+    await settleImmediate();
 
-      let notificationsInitReceived = false;
-      const client = testServer.connect();
-      client.on('notifications:init', () => { notificationsInitReceived = true; });
-      await once(client, 'connect');
-      await settleImmediate();
+    assert.equal(testServer.userLookupCalls.length, 1);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    assert.ok(serverSocket);
+    assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
+    assert.equal(notificationsInitReceived, false);
+  } finally {
+    await testServer.close();
+  }
+});
 
-      assert.equal(notificationsInitReceived, false);
-      const serverSocket = testServer.io.sockets.sockets.get(client.id);
-      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
-    } finally {
-      await testServer.close();
-    }
+test('Socket.IO rejects authenticated behavior when the database lookup throws', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.setUserFinder(async () => { throw new Error('database unavailable'); });
+    let notificationsInitReceived = false;
+    const client = await testServer.connectAuthenticated(USER_ID, {}, connected => {
+      connected.on('notifications:init', () => { notificationsInitReceived = true; });
+    });
+    await testServer.waitForUserLookup();
+    // Let the authentication continuation run before inspecting rooms or events.
+    await settleImmediate();
+
+    assert.equal(testServer.userLookupCalls.length, 1);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    assert.ok(serverSocket);
+    assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
+    assert.equal(notificationsInitReceived, false);
+  } finally {
+    await testServer.close();
   }
 });

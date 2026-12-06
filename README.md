@@ -12,15 +12,10 @@ A live version of the application is available at:
 
 The demo is hosted on Render's free tier. If the instance has been inactive, the first request may take 20–30 seconds while it starts.
 
-### Test Account
-
-- **UserID:** `test`
-
-The test account provides access to all features without registration. Content created with this account is public.
-
 ## Features
 
-- Login with a unique UserID (no password required)
+- Email-only registration and login with six-digit one-time verification codes
+- First-time email verification before any authenticated session is created
 - Public user profiles with bio and activity overview
 - Role selection (student semesters, professor, recruiter, and more)
 - Posts with tags and comments
@@ -52,9 +47,17 @@ This project is a prototype, but security-relevant behaviour is handled explicit
 
 - Authentication uses `express-session` with a server-side session store. The browser only receives an opaque session cookie; user data is kept on the server.
 - Session cookies are configured with `httpOnly` (inaccessible to client-side JavaScript), `sameSite: 'lax'` (mitigates cross-site request forgery), and a seven-day expiry.
-- The session signing secret is supplied through the `SESSION_SECRET` environment variable and is never committed to the repository. A development fallback exists only to simplify local setup.
-- Protected routes are guarded by a `requireLogin` middleware, and owner-only actions (deleting posts, events, and polls) verify ownership before making changes.
-- Socket.io connections reuse the same Express session middleware. Conversation rooms can only be joined by authenticated users who are participants in the conversation.
+- The session signing secret is supplied through the `SESSION_SECRET` environment variable and is never committed to the repository. Development and test use a random ephemeral secret; production requires a valid non-empty secure value.
+- Protected routes are guarded by a `requireLogin` middleware, which reloads the user from MongoDB and requires `emailVerified === true` plus an exact session-version match. Sessions contain only `{ _id, sessionVersion }`. Owner-only actions verify ownership before making changes.
+- Socket.io connections reuse the same Express session middleware and the same strict minimal-session validation. Conversation rooms can only be joined by authenticated users who are participants in the conversation.
+
+### Authentication and CSRF
+
+- Authentication is email-only; no passwords are used. Registration and OTP requests use a normalized email address, and accounts cannot authenticate before `emailVerified === true`.
+- `POST /register`, `POST /email-otp/request`, and `POST /email-otp/verify` are the authentication endpoints. Six-digit OTPs are verified before an authenticated session is established. Session regeneration rotates the CSRF token.
+- State-changing requests require `_csrf` in the body or multipart form (multipart form fields are checked before Multer processing) or the `X-CSRF-Token` header. Token comparison is constant-time. Safe `GET`, `HEAD`, and `OPTIONS` methods do not require CSRF validation, and `_csrf` is preserved.
+- Authentication abuse controls are in-memory per-IP/per-email rate limits; distributed deployments need a shared persistent rate-limit store.
+- OTPs are sent through an injected email sender. No real email provider is configured in this repository.
 
 ### Input validation
 
@@ -66,7 +69,7 @@ This project is a prototype, but security-relevant behaviour is handled explicit
 
 ### Known security limitations
 
-This is not a hardened production deployment. Before real-world use, it should add CSRF tokens, login and request rate limiting, a persistent session store, security headers (for example via Helmet), and automated dependency and security testing. The UserID-only login is intentionally simplified for the demo and is not a substitute for password or federated authentication.
+This is not a hardened production deployment. Before real-world use, it should use a persistent session store and shared rate-limit store, add security headers (for example via Helmet), configure a real email provider, and run automated dependency and security testing.
 
 ## Getting Started
 
@@ -128,7 +131,7 @@ After the course ended, the project was continued independently with the group's
 The later development of this repository includes the following changes:
 
 - Restructured the project from a single folder into an MVC-like architecture
-- Replaced password authentication with UserID-only login
+- Replaced password authentication with email-only six-digit OTP login and first-time email verification
 - Added sessions and user authentication middleware
 - Implemented public user profiles with bio and activity overview
 - Added role selection with options for students, staff, and external partners
@@ -151,7 +154,7 @@ This is a prototype. Current limitations include:
 
 - In-memory session store (sessions reset when the server restarts)
 - Uploaded images are stored on the server filesystem and may not persist between deploys on free hosting
-- No password recovery or email verification
+- No real email provider is configured; production requires an injected OTP email sender
 - No moderation tools
 - No persistent notification storage across sessions
 

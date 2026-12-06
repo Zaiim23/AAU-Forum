@@ -35,8 +35,8 @@ const commentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 const userSchema = new mongoose.Schema({
-  // Existing legacy documents may contain an unknown Userid value; it is not a schema field.
-  // Userid is never used as emailNormalized and never implies email verification.
+  // Existing stored documents are preserved. Unknown legacy identity values are not schema fields.
+  // A legacy identity value is never mapped to emailNormalized or used to infer email verification.
   emailNormalized: {
     type: String,
     trim: true,

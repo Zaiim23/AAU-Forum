@@ -75,10 +75,6 @@ function isSafeNonNegativeInteger(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-const LEGACY_SESSION_MARKER = 'legacyAuth';
-// TEMPORARY LEGACY COMPATIBILITY: remove when email OTP replaces UserID authentication.
-const LEGACY_SESSION_COMPATIBILITY = true;
-
 function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object, key);
 }
@@ -97,10 +93,6 @@ function normalizeObjectId(value) {
   return new mongoose.Types.ObjectId(value.toString()).toString();
 }
 
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
 // New minimal OTP-authenticated sessions contain exactly _id and sessionVersion.
 function isMinimalSessionUser(user) {
   if (user === null || typeof user !== 'object' || Array.isArray(user)) return false;
@@ -112,21 +104,6 @@ function isMinimalSessionUser(user) {
     isValidObjectId(user._id) &&
     isSafeNonNegativeInteger(user.sessionVersion)
   );
-}
-
-// TEMPORARY LEGACY COMPATIBILITY: explicit marker plus the legacy UserID snapshot fields.
-// A minimal session, even with extra properties, can never fall back to this path.
-function isLegacySessionUser(session, user) {
-  if (!LEGACY_SESSION_COMPATIBILITY) return false;
-  if (session === null || typeof session !== 'object' || session[LEGACY_SESSION_MARKER] !== true) return false;
-  if (user === null || typeof user !== 'object' || Array.isArray(user)) return false;
-  if (isMinimalSessionUser(user)) return false;
-  if (hasOwn(user, 'sessionVersion')) return false;
-  if (!hasOwn(user, '_id') || !isValidObjectId(user._id)) return false;
-  if (!isNonEmptyString(user.Userid)) return false;
-  if (!isNonEmptyString(user.username)) return false;
-  if (!isNonEmptyString(user.semester)) return false;
-  return true;
 }
 
 async function establishAuthenticatedSession(session, { userId, sessionVersion }) {
@@ -167,70 +144,6 @@ async function establishAuthenticatedSession(session, { userId, sessionVersion }
   await callbackPromise(callback => regeneratedSession.save(callback));
 }
 
-function createLegacyUserSnapshot(user) {
-  // Explicit whitelist only; never copy arbitrary Mongoose/internal/email/OTP fields.
-  // Current application views need these legacy identity/profile fields; no timestamps are read from session.
-  return {
-    _id: normalizeObjectId(user._id),
-    Userid: user.Userid,
-    username: user.username,
-    semester: user.semester,
-    profilePic: user.profilePic ?? null,
-    bio: user.bio ?? ''
-  };
-}
-
-// TEMPORARY LEGACY COMPATIBILITY for the existing UserID routes.
-// Do NOT use this for future OTP-authenticated sessions; use establishAuthenticatedSession().
-async function establishLegacyAuthenticatedSession(session, user, { notificationCount } = {}) {
-  // Validate the supplied user before touching or regenerating the session.
-  if (user === null || typeof user !== 'object' || Array.isArray(user)) {
-    throw new TypeError('A user object is required.');
-  }
-  if (!isValidObjectId(user._id)) {
-    throw new TypeError('A valid, non-empty user _id is required.');
-  }
-  if (!isNonEmptyString(user.Userid)) {
-    throw new TypeError('A non-empty Userid is required.');
-  }
-  if (!isNonEmptyString(user.username)) {
-    throw new TypeError('A non-empty username is required.');
-  }
-  if (!isNonEmptyString(user.semester)) {
-    throw new TypeError('A non-empty semester is required.');
-  }
-  if (notificationCount !== undefined && !isSafeNonNegativeInteger(notificationCount)) {
-    throw new TypeError('A non-negative safe integer notificationCount is required.');
-  }
-
-  if (session === null || typeof session !== 'object') {
-    throw new TypeError('A session is required.');
-  }
-  if (typeof session.regenerate !== 'function') {
-    throw new TypeError('A session with regenerate() is required.');
-  }
-  if (typeof session.save !== 'function') {
-    throw new TypeError('A session with save() is required.');
-  }
-
-  const snapshot = createLegacyUserSnapshot(user);
-
-  // Regenerate the session ID before assigning any authenticated data.
-  await callbackPromise(callback => session.regenerate(callback));
-
-  // express-session regeneration replaces req.session; always persist the regenerated session.
-  const regeneratedSession = session.req?.session || session;
-
-  regeneratedSession.user = snapshot;
-  regeneratedSession[LEGACY_SESSION_MARKER] = true;
-  // Regeneration clears session data; install a fresh CSRF token and never reuse the old one.
-  regeneratedSession[CSRF_SESSION_KEY] = generateCsrfToken();
-  if (notificationCount !== undefined) regeneratedSession.notificationCount = notificationCount;
-
-  // Explicitly persist the regenerated session and await completion.
-  await callbackPromise(callback => regeneratedSession.save(callback));
-}
-
 async function destroySession(req, res, {
   cookieName = SESSION_COOKIE_NAME,
   secure = false
@@ -261,10 +174,6 @@ module.exports = {
   sessionCookieOptions,
   sessionCookieClearOptions,
   establishAuthenticatedSession,
-  establishLegacyAuthenticatedSession,
   isMinimalSessionUser,
-  isLegacySessionUser,
-  LEGACY_SESSION_MARKER,
-  LEGACY_SESSION_COMPATIBILITY,
   destroySession
 };
