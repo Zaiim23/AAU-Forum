@@ -1,18 +1,12 @@
 require('dotenv').config();
 
-const path = require('path');
 const http = require('http');
-const express = require('express');
 const session = require('express-session');
 const { Server } = require('socket.io');
 const connectDatabase = require('./config/database');
 const { Conversation } = require('./models/noteModel');
-const noteRoutes = require('./routes/noteRoutes');
-const { exposeSessionUser } = require('./middleware/auth');
+const { createApp } = require('./appFactory');
 
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server);
 const sessionMiddleware = session({
   secret: process.env.SESSION_SECRET || 'development-only-secret',
   resave: false,
@@ -20,26 +14,11 @@ const sessionMiddleware = session({
   cookie: { httpOnly: true, sameSite: 'lax', maxAge: 1000 * 60 * 60 * 24 * 7 }
 });
 
-app.set('io', io);
-app.set('notificationCounts', new Map());
-app.set('notifications', new Map());
-app.set('view engine', 'ejs');
-app.set('views', path.join(__dirname, 'views'));
-app.use(express.urlencoded({ extended: true }));
-app.use(express.json());
-app.use(sessionMiddleware);
-app.use(exposeSessionUser);
-app.use(express.static(path.join(__dirname, 'public')));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
-app.use('/', noteRoutes);
+const app = createApp({ sessionMiddleware });
+const server = http.createServer(app);
+const io = new Server(server);
 
-app.use((error, req, res, next) => {
-  if (error && (error.code === 'LIMIT_FILE_SIZE' || error.message === 'Only image files are allowed')) {
-    return res.status(400).render('error', { error: error.message });
-  }
-  console.error(error);
-  res.status(500).render('error', { error: 'Something went wrong. Please try again.' });
-});
+app.set('io', io);
 
 io.engine.use(sessionMiddleware);
 io.on('connection', socket => {

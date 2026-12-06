@@ -1,0 +1,41 @@
+const path = require('path');
+const express = require('express');
+const noteRoutes = require('./routes/noteRoutes');
+const { exposeSessionUser } = require('./middleware/auth');
+
+function createApp({
+  sessionMiddleware,
+  notificationCounts = new Map(),
+  notifications = new Map()
+} = {}) {
+  if (typeof sessionMiddleware !== 'function') {
+    throw new TypeError('sessionMiddleware must be a function');
+  }
+
+  const app = express();
+
+  app.set('io', null);
+  app.set('notificationCounts', notificationCounts);
+  app.set('notifications', notifications);
+  app.set('view engine', 'ejs');
+  app.set('views', path.join(__dirname, 'views'));
+  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json());
+  app.use(sessionMiddleware);
+  app.use(exposeSessionUser);
+  app.use(express.static(path.join(__dirname, 'public')));
+  app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+  app.use('/', noteRoutes);
+
+  app.use((error, req, res, next) => {
+    if (error && (error.code === 'LIMIT_FILE_SIZE' || error.message === 'Only image files are allowed')) {
+      return res.status(400).render('error', { error: error.message });
+    }
+    console.error(error);
+    res.status(500).render('error', { error: 'Something went wrong. Please try again.' });
+  });
+
+  return app;
+}
+
+module.exports = { createApp };
