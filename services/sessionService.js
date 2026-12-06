@@ -2,6 +2,7 @@
 
 const { randomBytes } = require('node:crypto');
 const mongoose = require('mongoose');
+const { generateCsrfToken, CSRF_SESSION_KEY } = require('./csrfService');
 
 const SESSION_COOKIE_NAME = 'aau-forum.sid';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -152,13 +153,18 @@ async function establishAuthenticatedSession(session, { userId, sessionVersion }
 
   await callbackPromise(callback => session.regenerate(callback));
 
+  // express-session regeneration replaces req.session; always persist the regenerated session.
+  const regeneratedSession = session.req?.session || session;
+
   // Only stable authentication identity is stored. The current user is always loaded freshly.
-  session.user = {
+  regeneratedSession.user = {
     _id: normalizedUserId,
     sessionVersion
   };
+  // Regeneration clears session data; install a fresh CSRF token and never reuse the old one.
+  regeneratedSession[CSRF_SESSION_KEY] = generateCsrfToken();
 
-  await callbackPromise(callback => session.save(callback));
+  await callbackPromise(callback => regeneratedSession.save(callback));
 }
 
 function createLegacyUserSnapshot(user) {
@@ -212,12 +218,17 @@ async function establishLegacyAuthenticatedSession(session, user, { notification
   // Regenerate the session ID before assigning any authenticated data.
   await callbackPromise(callback => session.regenerate(callback));
 
-  session.user = snapshot;
-  session[LEGACY_SESSION_MARKER] = true;
-  if (notificationCount !== undefined) session.notificationCount = notificationCount;
+  // express-session regeneration replaces req.session; always persist the regenerated session.
+  const regeneratedSession = session.req?.session || session;
+
+  regeneratedSession.user = snapshot;
+  regeneratedSession[LEGACY_SESSION_MARKER] = true;
+  // Regeneration clears session data; install a fresh CSRF token and never reuse the old one.
+  regeneratedSession[CSRF_SESSION_KEY] = generateCsrfToken();
+  if (notificationCount !== undefined) regeneratedSession.notificationCount = notificationCount;
 
   // Explicitly persist the regenerated session and await completion.
-  await callbackPromise(callback => session.save(callback));
+  await callbackPromise(callback => regeneratedSession.save(callback));
 }
 
 async function destroySession(req, res, {

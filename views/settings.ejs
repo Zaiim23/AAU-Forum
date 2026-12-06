@@ -28,6 +28,7 @@
             <% } %>
 
             <form class="stack-form" method="POST" action="/settings/update" enctype="multipart/form-data">
+                <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                 <label>UserID
                     <input class="locked-field" value="<%= currentUser.Userid %>" readonly disabled>
                 </label>
@@ -47,7 +48,7 @@
                     <textarea name="bio" maxlength="500" placeholder="Tell the community about yourself..."><%= currentUser.bio || '' %></textarea>
                 </label>
 
-                <!-- NY STRUKTUR HER -->
+                <!-- Profile photo upload. -->
                 <div class="photo-upload-section">
                     <label for="profilePic">Profile Picture</label>
                     <input type="file" id="profilePic" name="profilePic" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp">
@@ -58,12 +59,13 @@
                         </label>
                     </div>
                 </div>
-                <!-- SLUT NY STRUKTUR -->
+                <!-- End profile photo upload. -->
 
                 <button class="button" type="submit">Save Changes</button>
             </form>
 
-            <form class="logout-form" action="/logout" method="GET">
+            <form class="logout-form" action="/logout" method="POST">
+                <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                 <button class="button button-danger" type="submit">Log out</button>
             </form>
         </section>

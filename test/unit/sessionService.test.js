@@ -137,6 +137,8 @@ test('establishAuthenticatedSession regenerates before writing identity', async 
   assert.ok(!('otp' in session.user));
   assert.ok(!('otpSecret' in session.user));
   assert.equal(session.notificationCount, 99);
+  assert.equal(typeof session.csrfToken, 'string');
+  assert.match(session.csrfToken, /^[a-f0-9]{64}$/);
 });
 
 test('establishAuthenticatedSession stores only _id and sessionVersion and converts user id to string', async () => {
@@ -202,6 +204,28 @@ test('establishAuthenticatedSession propagates save errors', async () => {
     () => establishAuthenticatedSession(session, { userId: VALID_OBJECT_ID, sessionVersion: 0 }),
     /save failed/
   );
+});
+
+test('session regeneration never reuses old CSRF token for minimal sessions', async () => {
+  const oldToken = 'c'.repeat(64);
+  const session = {
+    csrfToken: oldToken,
+    user: { _id: 'old-user', sessionVersion: 99 },
+    regenerate(callback) {
+      // express-session regeneration clears old session data, not session methods.
+      delete session.csrfToken;
+      delete session.user;
+      callback(null);
+    },
+    save(callback) { callback(null); }
+  };
+
+  await establishAuthenticatedSession(session, { userId: '0123456789abcdef01234567', sessionVersion: 0 });
+
+  assert.notEqual(session.csrfToken, oldToken);
+  assert.match(session.csrfToken, /^[a-f0-9]{64}$/);
+  assert.deepEqual(session.user, { _id: '0123456789abcdef01234567', sessionVersion: 0 });
+  assert.equal(Object.keys(session.user).length, 2);
 });
 
 test('establishAuthenticatedSession rejects invalid session, user id and session version', async () => {
@@ -436,6 +460,22 @@ test('establishLegacyAuthenticatedSession regenerates before assigning authentic
   assert.ok(!('sessionVersion' in session.user));
   assert.equal(session.user.bio, 'hello');
   assert.equal(isMinimalSessionUser(session.user), false);
+});
+
+test('legacy session regeneration never reuses old CSRF token', async () => {
+  const oldToken = 'c'.repeat(64);
+  const session = {
+    csrfToken: oldToken,
+    user: { _id: 'old-user', Userid: 'old' },
+    regenerate(callback) { delete session.csrfToken; delete session.user; callback(null); },
+    save(callback) { callback(null); }
+  };
+
+  await establishLegacyAuthenticatedSession(session, legacyUser());
+
+  assert.notEqual(session.csrfToken, oldToken);
+  assert.match(session.csrfToken, /^[a-f0-9]{64}$/);
+  assert.equal(session.legacyAuth, true);
 });
 
 test('establishLegacyAuthenticatedSession stores notification count only when supplied', async () => {

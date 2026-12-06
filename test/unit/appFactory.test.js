@@ -47,6 +47,18 @@ test('supplied session middleware is accepted and registered', () => {
   assert.ok(app.router.stack.some(layer => layer.handle === noOpSession));
 });
 
+test('factory does not introduce an implicit production proxy-trust setting', () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    const app = createApp({ sessionMiddleware: noOpSession });
+    assert.equal(app.get('trust proxy'), false); // Express default; no application-level trust proxy is configured.
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
 test('session middleware is required', () => {
   assert.throws(() => createApp(), TypeError);
   assert.throws(() => createApp(), /sessionMiddleware must be a function/);

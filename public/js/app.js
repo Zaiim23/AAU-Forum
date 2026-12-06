@@ -9,6 +9,27 @@
   });
 
   const socket = typeof io === 'function' ? io() : null;
+  const csrfToken = document.querySelector('input[name="_csrf"]')?.value || '';
+
+  // Multipart forms need a JavaScript-submitted FormData body so CSRF can be checked before Multer writes files.
+  document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(form => {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const formData = new FormData(form);
+      const token = String(formData.get('_csrf') || csrfToken || '');
+      formData.set('_csrf', token);
+      try {
+        const response = await fetch(form.action, {
+          method: (form.method || 'POST').toUpperCase(),
+          body: formData,
+          headers: { 'X-CSRF-Token': token }
+        });
+        window.location.href = response.url || form.action;
+      } catch {
+        // Keep the existing form and data in place; do not bypass CSRF or retry without protection.
+      }
+    });
+  });
   const countBadge = document.querySelector('[data-notification-count]');
   const sound = () => window.playDing?.();
   const formatDate = value => { const date = new Date(value); if (Number.isNaN(date.getTime())) return ''; const formattedDate = date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }); const time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }); return `${formattedDate}, ${time}`; };

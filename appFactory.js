@@ -2,6 +2,7 @@ const path = require('path');
 const express = require('express');
 const noteRoutes = require('./routes/noteRoutes');
 const { exposeSessionUser } = require('./middleware/auth');
+const { csrfProtection } = require('./middleware/csrf');
 
 function createApp({
   sessionMiddleware,
@@ -14,7 +15,6 @@ function createApp({
 
   const app = express();
 
-  app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
   app.set('io', null);
   app.set('notificationCounts', notificationCounts);
   app.set('notifications', notifications);
@@ -24,6 +24,8 @@ function createApp({
   app.use(express.json());
   app.use(sessionMiddleware);
   app.use(exposeSessionUser);
+  // CSRF runs before authenticated route middleware and before any Multer file upload handling.
+  app.use(csrfProtection);
   app.use(express.static(path.join(__dirname, 'public')));
   app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
   app.use('/', noteRoutes);

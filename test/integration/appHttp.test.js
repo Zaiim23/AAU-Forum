@@ -7,9 +7,17 @@ const { createApp } = require('../../appFactory');
 const { tPost, dbUser, Event, Poll } = require('../../models/noteModel');
 const { startTestHttpServer } = require('../helpers/httpServer');
 
+const TEST_CSRF_TOKEN = 'a'.repeat(64);
+
 function createTestSessionMiddleware(session = {}) {
   return (req, res, next) => {
-    req.session = { ...session };
+    req.session = {
+      ...session,
+      csrfToken: TEST_CSRF_TOKEN,
+      regenerate(callback) { callback(null); },
+      save(callback) { callback(null); },
+      destroy(callback) { callback(null); }
+    };
     next();
   };
 }
@@ -95,7 +103,7 @@ test('protected routes reject unauthenticated HTTP requests', async () => {
 
     for (const { path, method } of checks) {
       const options = { method, headers: { 'content-type': 'application/x-www-form-urlencoded' } };
-      if (method === 'POST') options.body = '';
+      if (method === 'POST') options.body = `_csrf=${TEST_CSRF_TOKEN}`;
       const response = await fetch(`${url}${path}`, options);
       assert.equal(response.status, 401, `${method} ${path}`);
       assert.match(await response.text(), /You must be logged in\./);
@@ -193,7 +201,7 @@ test('authenticated invalid comment type returns HTTP 400 through real routing',
     const response = await fetch(`${url}/deleteComment`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ itemType: 'invalid', itemId: 'item-1', commentId: 'comment-1' })
+      body: new URLSearchParams({ _csrf: TEST_CSRF_TOKEN, itemType: 'invalid', itemId: 'item-1', commentId: 'comment-1' })
     });
     assert.equal(response.status, 400);
     assert.equal(await response.text(), 'Invalid item type');

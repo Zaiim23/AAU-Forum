@@ -9,13 +9,13 @@
           <div class="comment-meta"><a href="/profile/<%= comment.user?._id || '' %>"><strong><%= comment.user?.username || 'Unknown user' %></strong></a><small><%= formatDate(comment.createdAt) %></small></div>
           <p><%= comment.text %></p>
           <% if (currentUser && comment.user && comment.user._id.toString() === currentUser._id.toString()) { %>
-            <form class="inline-form" action="/deleteComment" method="POST"><input type="hidden" name="itemType" value="<%= type %>"><input type="hidden" name="itemId" value="<%= item._id %>"><input type="hidden" name="commentId" value="<%= comment._id %>"><input type="hidden" name="redirectTo" value="<%= redirectTo %>"><button class="button button-quiet" type="submit">Delete</button></form>
+            <form class="inline-form" action="/deleteComment" method="POST"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="itemType" value="<%= type %>"><input type="hidden" name="itemId" value="<%= item._id %>"><input type="hidden" name="commentId" value="<%= comment._id %>"><input type="hidden" name="redirectTo" value="<%= redirectTo %>"><button class="button button-quiet" type="submit">Delete</button></form>
           <% } %>
         </div>
       </article>
     <% }) %>
   </div>
   <% if (currentUser) { %>
-    <form class="comment-form" action="/addComment" method="POST"><input type="hidden" name="itemType" value="<%= type %>"><input type="hidden" name="itemId" value="<%= item._id %>"><input type="hidden" name="redirectTo" value="<%= redirectTo %>"><input name="text" type="text" placeholder="Write comment..." maxlength="1000" required><button class="button" type="submit">Comment</button></form>
+    <form class="comment-form" action="/addComment" method="POST"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="itemType" value="<%= type %>"><input type="hidden" name="itemId" value="<%= item._id %>"><input type="hidden" name="redirectTo" value="<%= redirectTo %>"><input name="text" type="text" placeholder="Write comment..." maxlength="1000" required><button class="button" type="submit">Comment</button></form>
   <% } %>
 </section>

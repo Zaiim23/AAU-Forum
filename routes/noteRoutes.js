@@ -3,6 +3,31 @@ const express = require('express');
 const multer = require('multer');
 const noteController = require('../controllers/noteController');
 const { requireLogin } = require('../middleware/auth');
+const { createRateLimiter, defaultKeyGenerator, normalizeRateLimitKey } = require('../services/rateLimitService');
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
+
+const loginIpRateLimiter = createRateLimiter({
+  limit: 10,
+  windowMs: LOGIN_WINDOW_MS,
+  keyGenerator: req => `login-ip:${defaultKeyGenerator(req)}`
+});
+
+const loginAccountRateLimiter = createRateLimiter({
+  limit: 5,
+  windowMs: LOGIN_WINDOW_MS,
+  keyGenerator: req => {
+    const userid = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body.Userid : undefined;
+    return `login-account:${defaultKeyGenerator(req)}|${normalizeRateLimitKey(userid)}`;
+  }
+});
+
+const registrationRateLimiter = createRateLimiter({
+  limit: 5,
+  windowMs: REGISTRATION_WINDOW_MS,
+  keyGenerator: req => `registration-ip:${defaultKeyGenerator(req)}`
+});
 
 const router = express.Router();
 const storage = multer.diskStorage({
@@ -34,11 +59,11 @@ router.get('/Polls', noteController.getPolls);
 router.get('/Polls/addPoll', noteController.showCreatePoll);
 router.get('/settings', requireLogin, noteController.settingsPage);
 router.get('/profile/:id', noteController.getProfile);
-router.get('/logout', noteController.logout);
+router.post('/logout', noteController.logout);
 
-router.post('/login', noteController.logIn);
-router.post('/register', imageUpload.single('profilePic'), noteController.createUser);
-router.post('/adduser', imageUpload.single('profilePic'), noteController.createUser);
+router.post('/login', loginIpRateLimiter.middleware, loginAccountRateLimiter.middleware, noteController.logIn);
+router.post('/register', registrationRateLimiter.middleware, imageUpload.single('profilePic'), noteController.createUser);
+router.post('/adduser', registrationRateLimiter.middleware, imageUpload.single('profilePic'), noteController.createUser);
 router.post('/settings/update', requireLogin, imageUpload.single('profilePic'), noteController.updateSettings);
 router.post('/addTP', requireLogin, noteController.createTPost);
 router.post('/addComment', requireLogin, noteController.addComment);
@@ -53,4 +78,11 @@ router.post('/attendEvent/:id', requireLogin, noteController.attendEvent);
 router.post('/deleteEvent/:id', requireLogin, noteController.deleteEvent);
 router.post('/deletePoll/:id', requireLogin, noteController.deletePoll);
 
+function resetAuthRateLimiters() {
+  loginIpRateLimiter.reset();
+  loginAccountRateLimiter.reset();
+  registrationRateLimiter.reset();
+}
+
 module.exports = router;
+module.exports.resetAuthRateLimiters = resetAuthRateLimiters;
