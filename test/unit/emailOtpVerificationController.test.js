@@ -78,7 +78,7 @@ test('valid email and OTP normalize email, verify through existing store, and es
 
   assert.deepEqual(calls.findOne, [{ emailNormalized: 'user@example.com' }]);
   assert.deepEqual(calls.verify, [{ email: 'user@example.com', otp: '123456', secret: 'test-otp-secret' }]);
-  assert.deepEqual(calls.establish, [{ passedSession: session, identity: { userId: OBJECT_ID, sessionVersion: 3 } }]);
+  assert.deepEqual(calls.establish, [{ passedSession: session, identity: { userId: OBJECT_ID.toString(), sessionVersion: 3 } }]);
   assert.deepEqual(order, ['otp', 'session-start', 'session-saved']);
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.jsonCalls, [{ ok: true, message: 'Login code verified.' }]);
@@ -87,10 +87,13 @@ test('valid email and OTP normalize email, verify through existing store, and es
   assert.ok(!JSON.stringify(res.jsonCalls).includes('user@example.com'));
 });
 
-test('unverified account undergoes OTP verification first and never establishes a session', async () => {
+test('unverified account is marked verified after OTP before session establishment', async () => {
   const calls = [];
   const controller = createEmailOtpVerificationController({
-    userModel: { async findOne() { calls.push('findOne'); return createUser({ emailVerified: false }); } },
+    userModel: {
+      async findOne() { calls.push('findOne'); return createUser({ emailVerified: false }); },
+      async findOneAndUpdate() { calls.push('update'); return createUser({ emailVerified: true }); }
+    },
     otpStore: { async verify() { calls.push('verify'); return true; } },
     otpSecret: 'secret',
     async establishAuthenticatedSession() { calls.push('session'); }
@@ -99,8 +102,8 @@ test('unverified account undergoes OTP verification first and never establishes 
 
   await controller({ session: {}, body: { email: 'user@example.com', otp: '123456' } }, res);
 
-  assert.equal(res.statusCode, 401);
-  assert.deepEqual(calls, ['verify', 'findOne']); // OTP verification before user lookup; no session
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls, ['verify', 'findOne', 'update', 'session']); // OTP, verified persistence, then session
   assert.ok(!JSON.stringify(res.jsonCalls).includes('user@example.com'));
 });
 

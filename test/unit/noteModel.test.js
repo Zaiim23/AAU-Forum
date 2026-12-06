@@ -33,13 +33,13 @@ test('dbUser requires username and semester; email is optional for legacy docume
     await expectValidationError(user, missingField);
   }
 
-  const legacy = new dbUser({ Userid: 'test-user', username: 'Test User', semester: '1st semester student' });
+  const legacy = new dbUser({ username: 'Test User', semester: '1st semester student' });
   await assert.doesNotReject(legacy.validate());
   assert.equal(legacy.emailNormalized, undefined);
 });
 
 test('dbUser rejects empty required strings', async () => {
-  const user = new dbUser({ Userid: 'test-user', username: '', semester: '  ' });
+  const user = new dbUser({ username: '', semester: '  ' });
   await assert.rejects(user.validate(), error => {
     assert.ok(error instanceof mongoose.Error.ValidationError);
     assert.ok(error.errors.username);
@@ -63,12 +63,12 @@ test('dbUser trims strings, applies defaults and enforces bio maxlength', async 
   assert.equal(user.profilePic, null);
   assert.equal(user.bio.trim().length, 501);
 
-  const valid = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student' });
+  const valid = new dbUser({ username: 'Test', semester: 'Student' });
   await assert.doesNotReject(valid.validate());
   assert.equal(valid.profilePic, null);
   assert.equal(valid.bio, '');
 
-  const validWithBio = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student', bio: '  Hello there  ' });
+  const validWithBio = new dbUser({ username: 'Test', semester: 'Student', bio: '  Hello there  ' });
   await assert.doesNotReject(validWithBio.validate());
   assert.equal(validWithBio.bio, 'Hello there');
 });
@@ -83,12 +83,12 @@ test('emailNormalized schema options normalize email and allow legacy missing or
   assert.equal(path.options.unique, undefined);
 
   for (const emailNormalized of [undefined, null, '', '   ']) {
-    const user = new dbUser({ Userid: 'test-user', emailNormalized, username: 'Test', semester: 'Student' });
+    const user = new dbUser({ emailNormalized, username: 'Test', semester: 'Student' });
     await assert.doesNotReject(user.validate());
     assert.ok(user.emailNormalized === undefined || user.emailNormalized === null || user.emailNormalized === '');
   }
 
-  const user = new dbUser({ Userid: 'test-user', emailNormalized: '  USER@Example.COM  ', username: 'Test', semester: 'Student' });
+  const user = new dbUser({ emailNormalized: '  USER@Example.COM  ', username: 'Test', semester: 'Student' });
   await assert.doesNotReject(user.validate());
   assert.equal(user.emailNormalized, 'user@example.com');
 });
@@ -111,7 +111,7 @@ test('emailNormalized accepts valid email addresses using emailDelivery syntax r
   ];
 
   for (const emailNormalized of validEmails) {
-    const user = new dbUser({ Userid: 'test-user', emailNormalized, username: 'Test', semester: 'Student' });
+    const user = new dbUser({ emailNormalized, username: 'Test', semester: 'Student' });
     await assert.doesNotReject(user.validate());
   }
 });
@@ -140,7 +140,7 @@ test('emailNormalized rejects invalid non-empty email addresses using emailDeliv
   ];
 
   for (const emailNormalized of invalidEmails) {
-    const user = new dbUser({ Userid: 'test-user', emailNormalized, username: 'Test', semester: 'Student' });
+    const user = new dbUser({ emailNormalized, username: 'Test', semester: 'Student' });
     await expectValidationError(user, 'emailNormalized');
   }
 });
@@ -161,22 +161,22 @@ test('partial unique email index excludes missing, null and empty strings', () =
 });
 
 test('emailVerified defaults false and is required boolean', async () => {
-  const user = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student' });
+  const user = new dbUser({ username: 'Test', semester: 'Student' });
   await assert.doesNotReject(user.validate());
   assert.equal(user.emailVerified, false);
   assert.equal(dbUser.schema.path('emailVerified').instance, 'Boolean');
   assert.equal(dbUser.schema.path('emailVerified').options.required, true);
   assert.equal(dbUser.schema.path('emailVerified').options.default, false);
 
-  const verified = new dbUser({ Userid: 'test-user', emailVerified: true, username: 'Test', semester: 'Student' });
+  const verified = new dbUser({ emailVerified: true, username: 'Test', semester: 'Student' });
   await assert.doesNotReject(verified.validate());
   assert.equal(verified.emailVerified, true);
 
-  await expectValidationError(new dbUser({ Userid: 'test-user', emailVerified: null, username: 'Test', semester: 'Student' }), 'emailVerified');
+  await expectValidationError(new dbUser({ emailVerified: null, username: 'Test', semester: 'Student' }), 'emailVerified');
 });
 
 test('emailVerifiedAt defaults null and accepts valid dates or null', async () => {
-  const user = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student' });
+  const user = new dbUser({ username: 'Test', semester: 'Student' });
   await assert.doesNotReject(user.validate());
   assert.equal(user.emailVerifiedAt, null);
   assert.equal(dbUser.schema.path('emailVerifiedAt').instance, 'Date');
@@ -184,19 +184,19 @@ test('emailVerifiedAt defaults null and accepts valid dates or null', async () =
   assert.equal(dbUser.schema.path('emailVerifiedAt').options.default, null);
 
   const date = new Date('2026-01-01T00:00:00.000Z');
-  const verified = new dbUser({ Userid: 'test-user', emailVerifiedAt: date, username: 'Test', semester: 'Student' });
+  const verified = new dbUser({ emailVerifiedAt: date, username: 'Test', semester: 'Student' });
   await assert.doesNotReject(verified.validate());
   assert.equal(verified.emailVerifiedAt.toISOString(), date.toISOString());
 
-  const nullable = new dbUser({ Userid: 'test-user', emailVerifiedAt: null, username: 'Test', semester: 'Student' });
+  const nullable = new dbUser({ emailVerifiedAt: null, username: 'Test', semester: 'Student' });
   await assert.doesNotReject(nullable.validate());
   assert.equal(nullable.emailVerifiedAt, null);
 
-  await expectValidationError(new dbUser({ Userid: 'test-user', emailVerifiedAt: 'not-a-date', username: 'Test', semester: 'Student' }), 'emailVerifiedAt');
+  await expectValidationError(new dbUser({ emailVerifiedAt: 'not-a-date', username: 'Test', semester: 'Student' }), 'emailVerifiedAt');
 });
 
 test('sessionVersion defaults 0 and requires non-negative safe integer', async () => {
-  const user = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student' });
+  const user = new dbUser({ username: 'Test', semester: 'Student' });
   await assert.doesNotReject(user.validate());
   assert.equal(user.sessionVersion, 0);
   assert.equal(dbUser.schema.path('sessionVersion').instance, 'Number');
@@ -204,17 +204,17 @@ test('sessionVersion defaults 0 and requires non-negative safe integer', async (
   assert.equal(dbUser.schema.path('sessionVersion').options.default, 0);
   assert.equal(dbUser.schema.path('sessionVersion').options.min, 0);
 
-  const valid = new dbUser({ Userid: 'test-user', sessionVersion: 3, username: 'Test', semester: 'Student' });
+  const valid = new dbUser({ sessionVersion: 3, username: 'Test', semester: 'Student' });
   await assert.doesNotReject(valid.validate());
   assert.equal(valid.sessionVersion, 3);
 
-  const validMax = new dbUser({ Userid: 'test-user', sessionVersion: Number.MAX_SAFE_INTEGER, username: 'Test', semester: 'Student' });
+  const validMax = new dbUser({ sessionVersion: Number.MAX_SAFE_INTEGER, username: 'Test', semester: 'Student' });
   await assert.doesNotReject(validMax.validate());
   assert.equal(validMax.sessionVersion, Number.MAX_SAFE_INTEGER);
 
   for (const sessionVersion of [-1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 'not-a-number', null]) {
     await assert.rejects(
-      new dbUser({ Userid: 'test-user', sessionVersion, username: 'Test', semester: 'Student' }).validate(),
+      new dbUser({ sessionVersion, username: 'Test', semester: 'Student' }).validate(),
       error => {
         assert.ok(error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError);
         return true;
@@ -223,16 +223,42 @@ test('sessionVersion defaults 0 and requires non-negative safe integer', async (
   }
 });
 
-test('temporary legacy Userid remains separate from email authentication; no password field exists', () => {
-  const useridPath = dbUser.schema.path('Userid');
-  assert.ok(useridPath);
-  assert.equal(useridPath.instance, 'String');
-  assert.equal(useridPath.options.required, true);
-  assert.equal(useridPath.options.unique, true);
-  assert.equal(useridPath.options.trim, true);
+test('dbUser has no Userid schema path; legacy unknown values do not imply email authentication', async () => {
+  assert.equal(dbUser.schema.path('Userid'), undefined);
+  assert.ok(!('Userid' in dbUser.schema.paths));
+
+  const legacy = new dbUser({ Userid: 'legacy-user', username: 'Test', semester: 'Student' });
+  await assert.doesNotReject(legacy.validate());
+  assert.equal(legacy.emailNormalized, undefined);
+  assert.equal(legacy.emailVerified, false);
+  assert.equal(legacy.emailVerifiedAt, null);
+
   assert.equal(dbUser.schema.path('password'), undefined);
   assert.equal(dbUser.schema.path('Password'), undefined);
   assert.ok(!('password' in dbUser.schema.paths));
+});
+
+test('new email-registered user passes actual Mongoose validation without Userid', async () => {
+  const user = new dbUser({
+    emailNormalized: 'user@example.com',
+    emailVerified: false,
+    emailVerifiedAt: null,
+    sessionVersion: 0,
+    username: 'Test User',
+    semester: 'Student'
+  });
+
+  await assert.doesNotReject(user.validate());
+  assert.ok(user._id instanceof mongoose.Types.ObjectId);
+  assert.equal(user.emailNormalized, 'user@example.com');
+  assert.equal(user.emailVerified, false);
+  assert.equal(user.emailVerifiedAt, null);
+  assert.equal(user.sessionVersion, 0);
+  assert.equal(user.username, 'Test User');
+  assert.equal(user.semester, 'Student');
+  assert.equal(user.Userid, undefined);
+  assert.equal(user.profilePic, null);
+  assert.equal(user.bio, '');
 });
 
 test('dbUser _id remains an ObjectId', () => {
@@ -241,7 +267,6 @@ test('dbUser _id remains an ObjectId', () => {
 
 test('existing profile fields retain current behavior', async () => {
   const user = new dbUser({
-    Userid: 'test-user',
     username: '  Test User  ',
     semester: '  Student  ',
     profilePic: '/uploads/example.png',
@@ -255,7 +280,7 @@ test('existing profile fields retain current behavior', async () => {
   assert.equal(user.bio, 'Hello there');
   assert.equal(user.bio.length, 11);
 
-  const defaults = new dbUser({ Userid: 'test-user', username: 'Test', semester: 'Student' });
+  const defaults = new dbUser({ username: 'Test', semester: 'Student' });
   await assert.doesNotReject(defaults.validate());
   assert.equal(defaults.profilePic, null);
   assert.equal(defaults.bio, '');

@@ -95,15 +95,41 @@ function createEmailOtpVerificationController({
       return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
     }
 
-    // Unknown accounts, unverified accounts, and malformed user records all fail identically.
-    if (!user || user.emailVerified !== true || !hasValidObjectId(user._id) || !isSafeNonNegativeInteger(user.sessionVersion)) {
+    // Unknown, unverified, and malformed accounts all fail identically; no session is established.
+    if (!user || !hasValidObjectId(user._id) || !isSafeNonNegativeInteger(user.sessionVersion)) {
       return res.status(401).json({ ok: false, message: GENERIC_FAILURE_MESSAGE });
+    }
+
+    const sessionVersion = user.sessionVersion;
+    const userId = user._id.toString();
+
+    if (user.emailVerified !== true) {
+      // First-time verification: atomically mark verified only after OTP consumption; do not change sessionVersion.
+      if (typeof userModel.findOneAndUpdate !== 'function') {
+        return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
+      }
+      try {
+        const verifiedUser = await userModel.findOneAndUpdate(
+          {
+            _id: user._id,
+            emailNormalized: email,
+            emailVerified: false,
+            sessionVersion
+          },
+          { $set: { emailVerified: true, emailVerifiedAt: new Date() } },
+          { new: true, runValidators: true }
+        );
+        if (!verifiedUser) return res.status(401).json({ ok: false, message: GENERIC_FAILURE_MESSAGE });
+      } catch {
+        // OTP remains consumed; return sanitized error and never create a session before verification persistence.
+        return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
+      }
     }
 
     try {
       await establishAuthenticatedSession(req.session, {
-        userId: user._id,
-        sessionVersion: user.sessionVersion
+        userId,
+        sessionVersion
       });
     } catch {
       // If OTP was consumed but session setup fails, do not restore/recreate the token.

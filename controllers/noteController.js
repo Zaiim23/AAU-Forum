@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { tPost, dbUser, Conversation, Event, Poll } = require('../models/noteModel');
 const sessionService = require('../services/sessionService');
 const { destroySession } = sessionService;
+const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -128,31 +129,78 @@ exports.logIn = async (req, res) => {
 
 exports.createUser = async (req, res) => {
   try {
-    const form = {
-      Userid: String(req.body.Userid || '').trim(),
-      username: String(req.body.username || '').trim(),
-      semester: String(req.body.semester || '').trim(),
-      bio: ''
-    };
-    if (!form.Userid || !form.username || !form.semester) {
-      return res.status(400).render('createAcc', { error: 'UserID, username, and semester are required.', form });
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const username = String(req.body?.username || '').trim();
+    const semester = String(req.body?.semester || '').trim();
+    const form = { email: rawEmail.trim(), username, semester };
+
+    if (!isValidEmailAddress(rawEmail) || !username || !semester) {
+      return res.status(400).render('createAcc', { error: 'A valid email, name, and semester are required.', form });
     }
-    if (await dbUser.exists({ Userid: form.Userid })) {
-      return res.status(409).render('createAcc', { error: 'UserID already exists', form });
+
+    const emailNormalized = normalizeEmail(rawEmail);
+    const userModel = req.app.get('userModel') || dbUser;
+    const emailOtpService = req.app.get('emailOtpService');
+
+    if (!userModel || typeof userModel.create !== 'function') {
+      return res.status(503).render('error', { error: 'Unable to create your account. Please try again later.' });
     }
-    const user = await dbUser.create({ ...form, profilePic: req.file ? `/uploads/${req.file.filename}` : null });
-    // TEMPORARY LEGACY USERID COMPATIBILITY: hardened session establishment; removed when OTP auth replaces UserID auth.
-    const userId = user._id.toString();
-    const existingNotifications = req.app.get('notifications').get(userId) || [];
-    const notificationCount = existingNotifications.length;
-    await sessionService.establishLegacyAuthenticatedSession(req.session, user, { notificationCount });
-    req.user = user;
-    req.app.get('notificationCounts').set(userId, notificationCount);
-    // Redirect only after the session ID has been regenerated and the session saved.
-    res.redirect('/');
+    if (!emailOtpService || typeof emailOtpService.requestOtp !== 'function') {
+      return res.status(503).render('error', { error: 'Unable to create your account. Please try again later.' });
+    }
+
+    // Generic duplicate handling: do not reveal existence/verification and do not alter or re-notify existing accounts.
+    let duplicate = false;
+    if (typeof userModel.exists === 'function') duplicate = Boolean(await userModel.exists({ emailNormalized }));
+    else if (typeof userModel.findOne === 'function') duplicate = Boolean(await userModel.findOne({ emailNormalized }));
+
+    if (!duplicate) {
+      let created;
+      try {
+        created = await userModel.create({
+          emailNormalized,
+          emailVerified: false,
+          emailVerifiedAt: null,
+          sessionVersion: 0,
+          username,
+          semester,
+          profilePic: req.file ? `/uploads/${req.file.filename}` : null,
+          bio: ''
+        });
+      } catch (error) {
+        if (error && error.code === 11000) duplicate = true;
+        else throw error;
+      }
+
+      // Persist the unverified account before requesting any OTP. Registration never establishes a session.
+      if (!duplicate) {
+        try {
+          await emailOtpService.requestOtp(emailNormalized);
+        } catch {
+          // Account remains unverified and OTP is not invalidated; safe generic response only.
+          return res.status(202).render('createAcc', {
+            error: 'Registration initiated. If email delivery failed, request another verification code.',
+            form
+          });
+        }
+      }
+    }
+
+    // Same generic response for created and duplicate accounts; no account-existence disclosure.
+    return res.status(202).render('createAcc', {
+      error: null,
+      success: 'Registration initiated. If a verification code can be sent, check your email.',
+      form
+    });
   } catch (error) {
-    if (error.code === 11000) return res.status(409).render('createAcc', { error: 'UserID already exists', form: req.body });
-    res.status(500).render('error', { error: 'Unable to create your account.' });
+    if (error && error.code === 11000) {
+      return res.status(202).render('createAcc', {
+        error: null,
+        success: 'Registration initiated. If a verification code can be sent, check your email.',
+        form: { email: String(req.body?.email || '').trim(), username: String(req.body?.username || '').trim(), semester: String(req.body?.semester || '').trim() }
+      });
+    }
+    return res.status(500).render('error', { error: 'Unable to create your account. Please try again later.' });
   }
 };
 

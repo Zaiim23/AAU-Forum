@@ -88,16 +88,17 @@ test('registration and alias share a conservative per-IP policy and apply before
   t.after(() => exists.mock.restore());
 
   const app = createAuthApp();
+  app.set('emailOtpService', { async requestOtp() {} });
   const testServer = await startTestHttpServer(app);
   try {
     // Five attempts across aliases allowed; no file is needed to reach the existing duplicate-user path.
     for (let i = 0; i < 5; i += 1) {
       const path = i % 2 === 0 ? '/register' : '/adduser';
-      const response = await post(`${testServer.url}${path}`, { Userid: `user-${i}`, username: 'Name', semester: 'Student' });
-      assert.equal(response.status, 409, `attempt ${i + 1}`);
+      const response = await post(`${testServer.url}${path}`, { email: `user-${i}@example.com`, username: 'Name', semester: 'Student' });
+      assert.equal(response.status, 202, `attempt ${i + 1}`);
     }
 
-    const limited = await post(`${testServer.url}/register`, { Userid: 'another', username: 'Name', semester: 'Student' });
+    const limited = await post(`${testServer.url}/register`, { email: 'another@example.com', username: 'Name', semester: 'Student' });
     assert.equal(limited.status, 429);
     assert.ok(limited.headers.get('retry-after'));
     assert.match(await limited.text(), /Too many requests/);
