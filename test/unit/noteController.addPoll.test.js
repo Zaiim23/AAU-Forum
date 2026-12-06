@@ -10,7 +10,8 @@ const { createControllerResponse } = require('../helpers/controller');
 
 function makeRequest(options) {
   return createRequest({
-    session: { user: { _id: 'user-1' } },
+    session: {},
+    user: { _id: 'user-1' },
     body: {
       options,
       title: 'Study room',

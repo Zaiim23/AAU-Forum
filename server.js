@@ -2,16 +2,31 @@ require('dotenv').config();
 
 const http = require('http');
 const session = require('express-session');
+const mongoose = require('mongoose');
 const { Server } = require('socket.io');
 const connectDatabase = require('./config/database');
-const { Conversation } = require('./models/noteModel');
+const { Conversation, dbUser } = require('./models/noteModel');
 const { createApp } = require('./appFactory');
+const {
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_MS,
+  getSessionSecret,
+  isProduction,
+  sessionCookieOptions,
+  isMinimalSessionUser,
+  isLegacySessionUser
+} = require(require('node:path').join(__dirname, 'services', 'sessionService'));
 
+const production = isProduction(process.env);
 const sessionMiddleware = session({
-  secret: process.env.SESSION_SECRET || 'development-only-secret',
+  name: SESSION_COOKIE_NAME,
+  secret: getSessionSecret(process.env, production ? 'production' : 'test'),
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'lax', maxAge: 1000 * 60 * 60 * 24 * 7 }
+  cookie: {
+    ...sessionCookieOptions(production),
+    maxAge: SESSION_MAX_AGE_MS
+  }
 });
 
 const app = createApp({ sessionMiddleware });
@@ -21,9 +36,38 @@ const io = new Server(server);
 app.set('io', io);
 
 io.engine.use(sessionMiddleware);
-io.on('connection', socket => {
-  const user = socket.request.session?.user;
+// TEMPORARY LEGACY COMPATIBILITY: same legacy/minimal distinction as HTTP middleware; always validate against MongoDB.
+async function authenticateSocket(socket) {
+  const session = socket.request.session;
+  const sessionUser = session?.user;
+  if (!sessionUser) return null;
+
+  try {
+    const userId = sessionUser._id?.toString?.();
+    if (!userId || !mongoose.isValidObjectId(userId)) return null;
+
+    const user = await dbUser.findById(userId);
+    if (!user) return null;
+
+    if (isMinimalSessionUser(sessionUser)) {
+      if (user.emailVerified !== true) return null;
+      if (!Number.isSafeInteger(user.sessionVersion) || user.sessionVersion < 0) return null;
+      if (user.sessionVersion !== sessionUser.sessionVersion) return null;
+      return user;
+    }
+
+    if (isLegacySessionUser(session, sessionUser)) return user;
+    return null;
+  } catch {
+    // Do not expose database errors or internal details to socket clients.
+    return null;
+  }
+}
+
+io.on('connection', async socket => {
+  const user = await authenticateSocket(socket);
   if (!user) return;
+
   const userId = user._id.toString();
   socket.join(`user:${userId}`);
   socket.emit('notifications:init', {
@@ -34,8 +78,8 @@ io.on('connection', socket => {
     try {
       const conversation = await Conversation.findOne({ _id: id, participants: userId });
       if (conversation) socket.join(`conversation:${id}`);
-    } catch (err) {
-      console.error('Socket join error:', err.message);
+    } catch {
+      // Do not expose database errors or internal details to socket clients.
     }
   });
   socket.on('post:join', id => socket.join(`post:${id}`));

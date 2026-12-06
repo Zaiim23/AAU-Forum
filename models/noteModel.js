@@ -35,6 +35,10 @@ const commentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 const userSchema = new mongoose.Schema({
+  // TEMPORARY LEGACY USERID COMPATIBILITY:
+  // Keep legacy UserID login/registration working until email OTP authentication replaces it.
+  // Userid is never used as emailNormalized and never implies email verification.
+  Userid: { type: String, required: true, unique: true, trim: true },
   emailNormalized: {
     type: String,
     trim: true,

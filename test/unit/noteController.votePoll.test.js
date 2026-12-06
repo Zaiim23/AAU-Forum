@@ -21,7 +21,7 @@ test('votePoll rejects an expired poll without changing answers', async t => {
   const findById = t.mock.method(Poll, 'findById', async () => poll);
   t.after(() => findById.mock.restore());
   const { app } = makeApp();
-  const req = createRequest({ session: { user: { _id: 'user-1' } }, params: { id: 'poll-1' }, body: { answerId: 'a' }, app, headers: {}, get() { return '/Polls'; } });
+  const req = createRequest({ session: {}, user: { _id: 'user-1' }, params: { id: 'poll-1' }, body: { answerId: 'a' }, app, headers: {}, get() { return '/Polls'; } });
   const res = createControllerResponse();
 
   await votePoll(req, res);
@@ -37,7 +37,7 @@ test('votePoll rejects an invalid answer without changing or saving', async t =>
   const findById = t.mock.method(Poll, 'findById', async () => poll);
   t.after(() => findById.mock.restore());
   const { app } = makeApp();
-  const req = createRequest({ session: { user: { _id: 'user-1' } }, params: { id: 'poll-1' }, body: { answerId: 'missing' }, app, get() { return '/Polls'; } });
+  const req = createRequest({ session: {}, user: { _id: 'user-1' }, params: { id: 'poll-1' }, body: { answerId: 'missing' }, app, get() { return '/Polls'; } });
   const res = createControllerResponse();
 
   await votePoll(req, res);
@@ -62,7 +62,7 @@ test('votePoll removes prior vote, records selected answer, saves and emits tota
   });
   t.after(() => findById.mock.restore());
   const { app, emitted } = makeApp();
-  const req = createRequest({ session: { user: { _id: 'user-1' } }, params: { id: 'poll-1' }, body: { answerId: 'b' }, app, headers: {}, get() { return '/Polls'; } });
+  const req = createRequest({ session: {}, user: { _id: 'user-1' }, params: { id: 'poll-1' }, body: { answerId: 'b' }, app, headers: {}, get() { return '/Polls'; } });
   const res = createControllerResponse();
 
   await votePoll(req, res);

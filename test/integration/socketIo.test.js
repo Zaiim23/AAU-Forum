@@ -21,8 +21,8 @@ const socketIoClientPath = path.join(
 );
 const ioClient = require(socketIoClientPath);
 
-const USER_ID = 'user-1';
-const OTHER_USER_ID = 'user-2';
+const USER_ID = '0123456789abcdef01234567';
+const OTHER_USER_ID = '0123456789abcdef01234568';
 const CONVERSATION_ID = 'conversation-1';
 
 function noop() {}
@@ -50,7 +50,21 @@ function createSocketTestServer(conversationFinder) {
     require(id) {
       if (id === 'dotenv') return { config() { return; } };
       if (id === './config/database') return async () => undefined;
-      if (id === './models/noteModel') return { Conversation };
+      if (id === './models/noteModel') return {
+        Conversation,
+        dbUser: {
+          async findById(id) {
+            return {
+              _id: id,
+              Userid: 'test-user',
+              username: 'Test User',
+              semester: 'Student',
+              emailVerified: true,
+              sessionVersion: 0
+            };
+          }
+        }
+      };
       if (id === './appFactory') {
         return {
           createApp({ sessionMiddleware }) {
@@ -115,7 +129,7 @@ async function startSocketTestServer(conversationFinder) {
 
   io.engine.use((req, res, next) => {
     if (testUserId && req.session) {
-      req.session.user = { _id: testUserId, username: 'Test User' };
+      req.session.user = { _id: testUserId, sessionVersion: 0 };
       req.session.notificationCount = req.session.notificationCount || 0;
       if (typeof req.session.save !== 'function') req.session.save = callback => callback && callback();
     }
@@ -125,7 +139,7 @@ async function startSocketTestServer(conversationFinder) {
   app.post('/__test/session', (req, res) => {
     req.session.user = {
       _id: req.headers['x-test-user'] || USER_ID,
-      username: 'Test User'
+      sessionVersion: 0
     };
     req.session.notificationCount = 0;
     req.session.save(error => {
@@ -400,5 +414,93 @@ test('notifications:remove removes only the requested notification id for curren
     assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 1);
   } finally {
     await testServer.close();
+  }
+});
+
+test('Socket.IO applies the same legacy/minimal session distinction', async () => {
+  // Minimal session with additional properties cannot fall back to legacy socket auth.
+  {
+    const testServer = await startSocketTestServer();
+    try {
+      testServer.io.engine.use((req, res, next) => {
+        req.session.user = {
+          _id: USER_ID,
+          sessionVersion: 0,
+          Userid: 'test-user',
+          username: 'Test User',
+          semester: 'Student'
+        };
+        req.session.legacyAuth = true;
+        next();
+      });
+
+      let notificationsInitReceived = false;
+      const client = testServer.connect();
+      client.on('notifications:init', () => { notificationsInitReceived = true; });
+      await once(client, 'connect');
+      await settleImmediate();
+
+      assert.equal(notificationsInitReceived, false);
+      const serverSocket = testServer.io.sockets.sockets.get(client.id);
+      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
+    } finally {
+      await testServer.close();
+    }
+  }
+
+  // Legacy socket requires explicit marker + expected legacy user fields.
+  {
+    const testServer = await startSocketTestServer();
+    try {
+      testServer.io.engine.use((req, res, next) => {
+        req.session.user = {
+          _id: USER_ID,
+          Userid: 'test-user',
+          username: 'Test User',
+          semester: 'Student'
+        };
+        req.session.legacyAuth = true;
+        next();
+      });
+
+      let notificationsInit;
+      const client = testServer.connect();
+      notificationsInit = once(client, 'notifications:init');
+      await once(client, 'connect');
+      await notificationsInit;
+
+      const serverSocket = testServer.io.sockets.sockets.get(client.id);
+      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), true);
+    } finally {
+      await testServer.close();
+    }
+  }
+
+  // Legacy-looking socket without explicit marker is rejected.
+  {
+    const testServer = await startSocketTestServer();
+    try {
+      testServer.io.engine.use((req, res, next) => {
+        req.session.user = {
+          _id: USER_ID,
+          Userid: 'test-user',
+          username: 'Test User',
+          semester: 'Student'
+        };
+        next();
+      });
+
+      let notificationsInitReceived = false;
+      const client = testServer.connect();
+      client.on('notifications:init', () => { notificationsInitReceived = true; });
+      await once(client, 'connect');
+      await settleImmediate();
+
+      assert.equal(notificationsInitReceived, false);
+      const serverSocket = testServer.io.sockets.sockets.get(client.id);
+      assert.equal(serverSocket.rooms.has(`user:${USER_ID}`), false);
+    } finally {
+      await testServer.close();
+    }
   }
 });

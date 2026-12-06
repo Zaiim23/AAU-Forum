@@ -10,7 +10,8 @@ const { createControllerResponse } = require('../helpers/controller');
 
 function makeRequest(itemType, body = {}) {
   return createRequest({
-    session: { user: { _id: 'user-1' } },
+    session: {},
+    user: { _id: 'user-1' },
     headers: {},
     body: { itemType, itemId: 'item-1', commentId: 'comment-1', redirectTo: '/post/item-1', ...body },
     app: createApp()

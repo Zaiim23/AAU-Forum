@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 const { tPost, dbUser, Conversation, Event, Poll } = require('../models/noteModel');
+const sessionService = require('../services/sessionService');
+const { destroySession } = sessionService;
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -15,7 +17,7 @@ function sendResult(req, res, payload, redirect) {
 }
 
 function addNotification(req, io, userId, notification) {
-  if (!userId || userId.toString() === req.session.user?._id?.toString()) return;
+  if (!userId || userId.toString() === req.user?._id?.toString()) return;
   const recipientId = userId.toString();
   const notifications = req.app.get('notifications');
   const list = notifications.get(recipientId) || [];
@@ -57,7 +59,7 @@ exports.getHome = async (req, res) => {
 
 exports.getMyPosts = async (req, res) => {
   try {
-    const posts = (await loadPosts()).filter(post => post.userId?._id.toString() === req.session.user._id.toString());
+    const posts = (await loadPosts()).filter(post => post.userId?._id.toString() === req.user._id.toString());
     res.render('MyPosts', { posts });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load your posts.' });
@@ -110,11 +112,14 @@ exports.logIn = async (req, res) => {
     const Userid = String(req.body.Userid || '').trim();
     const user = await dbUser.findOne({ Userid });
     if (!user) return res.status(401).render('login', { error: 'UserID not found.', Userid });
-    req.session.user = user;
+    // TEMPORARY LEGACY USERID COMPATIBILITY: hardened session establishment; removed when OTP auth replaces UserID auth.
     const userId = user._id.toString();
     const existingNotifications = req.app.get('notifications').get(userId) || [];
-    req.session.notificationCount = existingNotifications.length;
-    req.app.get('notificationCounts').set(userId, existingNotifications.length);
+    const notificationCount = existingNotifications.length;
+    await sessionService.establishLegacyAuthenticatedSession(req.session, user, { notificationCount });
+    req.user = user;
+    req.app.get('notificationCounts').set(userId, notificationCount);
+    // Redirect only after the session ID has been regenerated and the session saved.
     res.redirect('/');
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to log in.' });
@@ -136,11 +141,14 @@ exports.createUser = async (req, res) => {
       return res.status(409).render('createAcc', { error: 'UserID already exists', form });
     }
     const user = await dbUser.create({ ...form, profilePic: req.file ? `/uploads/${req.file.filename}` : null });
-    req.session.user = user;
+    // TEMPORARY LEGACY USERID COMPATIBILITY: hardened session establishment; removed when OTP auth replaces UserID auth.
     const userId = user._id.toString();
     const existingNotifications = req.app.get('notifications').get(userId) || [];
-    req.session.notificationCount = existingNotifications.length;
-    req.app.get('notificationCounts').set(userId, existingNotifications.length);
+    const notificationCount = existingNotifications.length;
+    await sessionService.establishLegacyAuthenticatedSession(req.session, user, { notificationCount });
+    req.user = user;
+    req.app.get('notificationCounts').set(userId, notificationCount);
+    // Redirect only after the session ID has been regenerated and the session saved.
     res.redirect('/');
   } catch (error) {
     if (error.code === 11000) return res.status(409).render('createAcc', { error: 'UserID already exists', form: req.body });
@@ -160,8 +168,10 @@ exports.updateSettings = async (req, res) => {
     if (!update.username || !update.semester) return res.render('settings', { error: 'Name and role are required.', success: null });
     if (req.body.removeProfilePic === 'on') update.profilePic = null;
     else if (req.file) update.profilePic = `/uploads/${req.file.filename}`;
-    const user = await dbUser.findByIdAndUpdate(req.session.user._id, update, { new: true, runValidators: true });
-    req.session.user = user;
+    const user = await dbUser.findByIdAndUpdate(req.user._id, update, { new: true, runValidators: true });
+    // Keep new minimal authenticated sessions minimal; req.user receives the freshly loaded profile.
+    req.user = user;
+    res.locals.currentUser = user;
     res.render('settings', { error: null, success: 'Your settings have been updated.' });
   } catch (error) {
     res.status(500).render('settings', { error: 'Unable to update your settings.', success: null });
@@ -170,7 +180,7 @@ exports.updateSettings = async (req, res) => {
 
 exports.createTPost = async (req, res) => {
   try {
-    const post = await tPost.create({ userId: req.session.user._id, title: req.body.title, description: req.body.description, tags: tagsFrom(req.body.tags) });
+    const post = await tPost.create({ userId: req.user._id, title: req.body.title, description: req.body.description, tags: tagsFrom(req.body.tags) });
     sendResult(req, res, { ok: true, postId: post._id }, '/');
   } catch (error) {
     res.status(400).render('createTPost', { error: 'Please provide a title and description.' });
@@ -180,7 +190,7 @@ exports.createTPost = async (req, res) => {
 exports.createEvent = async (req, res) => {
   try {
     await Event.create({
-      userId: req.session.user._id,
+      userId: req.user._id,
       picture: req.file ? `/uploads/${req.file.filename}` : null,
       title: req.body.title,
       description: req.body.description,
@@ -200,7 +210,7 @@ exports.addPoll = async (req, res) => {
     const options = String(req.body.options || '').split(',').map(option => option.trim()).filter(Boolean);
     if (options.length < 2) return res.status(400).render('createPoll', { error: 'Add at least two poll options.' });
     await Poll.create({
-      userId: req.session.user._id,
+      userId: req.user._id,
       title: req.body.title,
       description: req.body.description,
       tags: tagsFrom(req.body.tags),
@@ -215,7 +225,7 @@ exports.addPoll = async (req, res) => {
 
 exports.createConversation = async (req, res) => {
   try {
-    const user1 = req.session.user._id.toString();
+    const user1 = req.user._id.toString();
     const user2 = String(req.body.user2 || '');
     if (!mongoose.isValidObjectId(user2) || user1 === user2) return res.redirect('/Messages');
     const existing = await Conversation.findOne({ participants: { $all: [user1, user2], $size: 2 } });
@@ -237,7 +247,7 @@ async function conversationData(userId, conversationId) {
 
 exports.messagesPage = async (req, res) => {
   try {
-    const data = await conversationData(req.session.user._id);
+    const data = await conversationData(req.user._id);
     res.render('Messages', { users: await dbUser.find().sort({ username: 1 }), ...data, error: null });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load messages.' });
@@ -246,7 +256,7 @@ exports.messagesPage = async (req, res) => {
 
 exports.getMessages = async (req, res) => {
   try {
-    const data = await conversationData(req.session.user._id, req.params.conversationId);
+    const data = await conversationData(req.user._id, req.params.conversationId);
     if (!data.conversation) return res.redirect('/Messages');
     res.render('Messages', { users: await dbUser.find().sort({ username: 1 }), ...data, error: null });
   } catch (error) {
@@ -256,18 +266,18 @@ exports.getMessages = async (req, res) => {
 
 exports.sendMessages = async (req, res) => {
   try {
-    const conversation = await Conversation.findOne({ _id: req.body.conversationId, participants: req.session.user._id });
+    const conversation = await Conversation.findOne({ _id: req.body.conversationId, participants: req.user._id });
     const text = String(req.body.text || '').trim();
     if (!conversation || !text) return sendResult(req, res, { ok: false }, '/Messages');
-    conversation.messages.push({ sender: req.session.user._id, text });
+    conversation.messages.push({ sender: req.user._id, text });
     await conversation.save();
     const message = conversation.messages[conversation.messages.length - 1];
     const populated = await Conversation.findById(conversation._id).populate('messages.sender');
     const liveMessage = populated.messages[populated.messages.length - 1];
     const io = req.app.get('io');
     io.to(`conversation:${conversation._id}`).emit('message:new', { conversationId: conversation._id.toString(), message: liveMessage });
-    const recipient = conversation.participants.find(id => id.toString() !== req.session.user._id.toString());
-    addNotification(req, io, recipient, { type: 'message', text: `${req.session.user.username} sent you a message.`, link: `/Messages/${conversation._id}` });
+    const recipient = conversation.participants.find(id => id.toString() !== req.user._id.toString());
+    addNotification(req, io, recipient, { type: 'message', text: `${req.user.username} sent you a message.`, link: `/Messages/${conversation._id}` });
     sendResult(req, res, { ok: true, message: liveMessage }, `/Messages/${conversation._id}`);
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to send your message.' });
@@ -281,13 +291,13 @@ exports.addComment = async (req, res) => {
     const item = await Model.findById(req.body.itemId);
     const text = String(req.body.text || '').trim();
     if (!item || !text) return res.redirect(req.body.redirectTo || '/');
-    item.comments.push({ user: req.session.user._id, text });
+    item.comments.push({ user: req.user._id, text });
     await item.save();
     const populated = await Model.findById(item._id).populate('comments.user');
     const comment = populated.comments[populated.comments.length - 1];
     const io = req.app.get('io');
     io.to(`${req.body.itemType}:${item._id}`).emit('comment:new', { itemId: item._id.toString(), comment });
-    addNotification(req, io, item.userId, { type: 'comment', text: `${req.session.user.username} commented on your ${req.body.itemType}.`, link: req.body.redirectTo || '/' });
+    addNotification(req, io, item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: req.body.redirectTo || '/' });
     sendResult(req, res, { ok: true, comment }, req.body.redirectTo || '/');
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to add your comment.' });
@@ -301,7 +311,7 @@ exports.deleteComment = async (req, res) => {
     const item = await Model.findById(req.body.itemId);
     const comment = item?.comments.id(req.body.commentId);
     if (!comment) return res.redirect(req.body.redirectTo || '/');
-    if (comment.user.toString() !== req.session.user._id.toString()) return res.status(403).send('Not allowed');
+    if (comment.user.toString() !== req.user._id.toString()) return res.status(403).send('Not allowed');
     comment.deleteOne();
     await item.save();
     sendResult(req, res, { ok: true }, req.body.redirectTo || '/');
@@ -310,7 +320,14 @@ exports.deleteComment = async (req, res) => {
   }
 };
 
-exports.logout = (req, res) => req.session.destroy(() => res.redirect('/login'));
+exports.logout = async (req, res) => {
+  try {
+    await destroySession(req, res, { secure: process.env.NODE_ENV === 'production' });
+    return res.redirect('/login');
+  } catch {
+    return res.status(500).render('error', { error: 'Unable to log out.' });
+  }
+};
 
 exports.getProfile = async (req, res) => {
   try {
@@ -329,21 +346,21 @@ exports.getProfile = async (req, res) => {
 
 exports.deleteEvent = async (req, res) => {
   try {
-    await Event.findOneAndDelete({ _id: req.params.id, userId: req.session.user._id });
+    await Event.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
     res.redirect('/Events');
   } catch (error) { res.status(500).render('error', { error: 'Unable to delete this event.' }); }
 };
 
 exports.deletePoll = async (req, res) => {
   try {
-    await Poll.findOneAndDelete({ _id: req.params.id, userId: req.session.user._id });
+    await Poll.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
     res.redirect('/Polls');
   } catch (error) { res.status(500).render('error', { error: 'Unable to delete this poll.' }); }
 };
 
 exports.deleteNote = async (req, res) => {
   try {
-    const post = await tPost.findOne({ _id: req.params.id, userId: req.session.user._id });
+    const post = await tPost.findOne({ _id: req.params.id, userId: req.user._id });
     if (post) await post.deleteOne();
     res.redirect('/MyPosts');
   } catch (error) {
@@ -355,9 +372,9 @@ exports.attendEvent = async (req, res) => {
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return res.redirect('/Events');
-    const userId = req.session.user._id.toString();
+    const userId = req.user._id.toString();
     const index = event.attending.findIndex(attendee => attendee.toString() === userId);
-    if (index === -1) event.attending.push(req.session.user._id);
+    if (index === -1) event.attending.push(req.user._id);
     else event.attending.splice(index, 1);
     await event.save();
     const count = event.attending.length;
@@ -376,9 +393,9 @@ exports.votePoll = async (req, res) => {
     if (!poll || new Date(poll.dateFor) < new Date()) return sendResult(req, res, { ok: false, error: 'Voting has ended.' }, '/Polls');
     const selected = poll.answers.id(req.body.answerId);
     if (!selected) return res.redirect('/Polls');
-    const userId = req.session.user._id.toString();
+    const userId = req.user._id.toString();
     poll.answers.forEach(answer => { answer.answered = answer.answered.filter(id => id.toString() !== userId); });
-    selected.answered.push(req.session.user._id);
+    selected.answered.push(req.user._id);
     await poll.save();
     const total = poll.answers.reduce((sum, answer) => sum + answer.answered.length, 0);
     const io = req.app.get('io');

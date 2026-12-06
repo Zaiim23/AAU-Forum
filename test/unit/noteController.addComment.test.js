@@ -16,7 +16,7 @@ test('addComment rejects invalid item types without querying a model', async t =
 
   const app = createApp({ notificationCounts: new Map(), notifications: new Map() });
   app.set('io', { to() { return { emit() {} }; } });
-  const req = createRequest({ session: { user: { _id: 'user-1', username: 'Test' } }, headers: {}, body: { itemType: 'invalid', itemId: 'event-1', text: 'hello' }, app });
+  const req = createRequest({ session: {}, user: { _id: 'user-1', username: 'Test' }, headers: {}, body: { itemType: 'invalid', itemId: 'event-1', text: 'hello' }, app });
   const res = createControllerResponse();
 
   await addComment(req, res);
@@ -44,7 +44,8 @@ test('addComment adds a trimmed event comment and emits on the event room', asyn
   const app = createApp({ notificationCounts: new Map(), notifications: new Map() });
   app.set('io', io);
   const req = createRequest({
-    session: { user: { _id: userId, username: 'Test' } },
+    session: {},
+    user: { _id: userId, username: 'Test' },
     headers: {},
     body: { itemType: 'event', itemId: eventId, text: '  hello  ', redirectTo: `/Events/${eventId}` },
     app

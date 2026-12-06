@@ -14,6 +14,7 @@ function createApp({
 
   const app = express();
 
+  app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
   app.set('io', null);
   app.set('notificationCounts', notificationCounts);
   app.set('notifications', notifications);

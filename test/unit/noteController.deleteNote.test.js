@@ -10,7 +10,8 @@ const { createControllerResponse } = require('../helpers/controller');
 
 function makeRequest(id = 'post-1') {
   return createRequest({
-    session: { user: { _id: 'user-1' } },
+    session: {},
+    user: { _id: 'user-1' },
     params: { id }
   });
 }

@@ -39,8 +39,9 @@ async function withServer(app, callback) {
 }
 
 const authenticatedSession = {
+  legacyAuth: true,
   user: {
-    _id: 'user-1',
+    _id: '0123456789abcdef01234567',
     Userid: 'test',
     username: 'Test User',
     semester: '1st semester student',

@@ -13,7 +13,8 @@ const USER_2 = '0123456789abcdef01234569';
 
 function makeRequest(user2 = USER_2) {
   return createRequest({
-    session: { user: { _id: USER_1 } },
+    session: {},
+    user: { _id: USER_1 },
     body: { user2 }
   });
 }
