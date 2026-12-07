@@ -144,20 +144,130 @@ test('CSP nonces are cryptographically generated, base64, unique, and unique per
   });
 });
 
-test('secure request detection supports HTTPS and Render-style forwarded protocol without trusting malformed input', () => {
+test('secure request detection uses only Express trusted req.secure; raw forwarded protocol is ignored', () => {
+  const craftedHeaders = {
+    'x-forwarded-proto': 'https,http',
+    'x-forwarded-protocol': 'https',
+    'x-forwarded-ssl': 'on',
+    'x-url-scheme': 'https'
+  };
+
+  // Direct HTTPS requests are secure; ordinary HTTP requests are not.
   assert.equal(requestIsSecure({ secure: true, headers: {} }), true);
-  assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'https' } }), true);
-  assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'HTTPS,http' } }), true);
-  assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'http' } }), false);
-  assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'httpsx' } }), false);
+  assert.equal(requestIsSecure({ secure: true, headers: { 'x-forwarded-proto': 'http' } }), true);
   assert.equal(requestIsSecure({ secure: false, headers: {} }), false);
+  assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'https' } }), false);
+
+  // Client/proxy-supplied values, including attacker-prepended chains, cannot override req.secure.
+  for (const forwardedProto of [
+    'https',
+    'HTTPS,http',
+    'http,https',
+    'https,http',
+    'http,http,https',
+    'https,https,http',
+    'httpsx',
+    'https https',
+    ['https', 'http'],
+    ['http', 'https']
+  ]) {
+    assert.equal(requestIsSecure({ secure: false, headers: { ...craftedHeaders, 'x-forwarded-proto': forwardedProto } }), false, JSON.stringify(forwardedProto));
+    assert.equal(requestIsSecure({ secure: true, headers: { ...craftedHeaders, 'x-forwarded-proto': forwardedProto } }), true, JSON.stringify(forwardedProto));
+  }
+});
+
+test('Express trusted proxy handling alone controls forwarded protocol, CSP WebSocket source, and HSTS', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+
+  function protocolProbeApp(trustProxy) {
+    const app = express();
+    app.set('trust proxy', trustProxy ? 1 : false);
+    app.use((req, res, next) => { req.headers.host = 'example.com'; next(); });
+    app.use(httpSecurity);
+    app.get('/probe', (req, res) => {
+      const policy = String(res.getHeader('Content-Security-Policy') || '');
+      const connectSource = parseCsp(policy)['connect-src'] || '';
+      const sources = connectSource.split(/\s+/).filter(Boolean);
+      const origin = websocketOrigin(req);
+      res.json({
+        secure: requestIsSecure(req),
+        origin,
+        originAllowedByCsp: origin ? sources.includes(origin) : false,
+        hsts: Boolean(res.getHeader('Strict-Transport-Security'))
+      });
+    });
+    return app;
+  }
+
+  async function withProtocolServer(trustProxy, callback) {
+    const server = await startTestHttpServer(protocolProbeApp(trustProxy));
+    async function probe(forwardedProto) {
+      const response = await fetch(server.url + '/probe', {
+        headers: { Host: 'example.com', 'X-Forwarded-Proto': forwardedProto }
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    }
+    try { await callback(probe); }
+    finally { await server.close(); }
+  }
+
+  try {
+    await withProtocolServer(false, async probe => {
+      for (const forwardedProto of ['https', 'https,http', 'http,https', 'https,https,http', 'http,http,https']) {
+        const result = await probe(forwardedProto);
+        assert.equal(result.secure, false, `proxy disabled: ${forwardedProto}`);
+        assert.equal(result.origin, 'ws://example.com', `proxy disabled: ${forwardedProto}`);
+        assert.equal(result.originAllowedByCsp, true, `proxy disabled CSP: ${forwardedProto}`);
+        assert.equal(result.hsts, false, `proxy disabled HSTS: ${forwardedProto}`);
+      }
+    });
+
+    await withProtocolServer(true, async probe => {
+      const trustedHttps = await probe('https');
+      assert.deepEqual(trustedHttps, { secure: true, origin: 'wss://example.com', originAllowedByCsp: true, hsts: true });
+
+      const trustedHttp = await probe('http');
+      assert.deepEqual(trustedHttp, { secure: false, origin: 'ws://example.com', originAllowedByCsp: true, hsts: false });
+
+      // Both chain shapes, attacker-prepended values, and extra client-supplied
+      // entries must agree with Express req.secure; none are read separately.
+      for (const forwardedProto of [
+        'https,http',
+        'http,https',
+        'https,https,http',
+        'http,http,https',
+        'https,http,https',
+        'http,https,http',
+        'https,http attacker-prepended',
+        'http,https attacker-prepended'
+      ]) {
+        const result = await probe(forwardedProto);
+        const secureOrigin = result.secure ? 'wss://example.com' : 'ws://example.com';
+        assert.equal(result.origin, secureOrigin, `${forwardedProto}: CSP WebSocket source`);
+        assert.equal(result.originAllowedByCsp, true, `${forwardedProto}: CSP match`);
+        assert.equal(result.hsts, result.secure, `${forwardedProto}: HSTS`);
+      }
+
+      // Specifically exercise both orderings and attacker-prepended protocol values.
+      assert.equal((await probe('https,http')).secure, true); // Express reads its trusted first value.
+      assert.equal((await probe('http,https')).secure, false);
+      assert.equal((await probe('https,http')).secure, (await probe('https,http')).hsts);
+      assert.equal((await probe('http,https')).secure, (await probe('http,https')).hsts);
+    });
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
 });
 
 test('same-origin WebSocket source matches scheme/host/port and rejects unsafe or injected Host values', () => {
   assert.equal(websocketOrigin({ secure: false, headers: { host: 'example.com' } }), 'ws://example.com');
   assert.equal(websocketOrigin({ secure: true, headers: { host: 'example.com' } }), 'wss://example.com');
-  assert.equal(websocketOrigin({ secure: false, headers: { host: 'example.com:3000', 'x-forwarded-proto': 'https' } }), 'wss://example.com:3000');
-  assert.equal(websocketOrigin({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https' } }), 'wss://example.com');
+  assert.equal(websocketOrigin({ secure: false, headers: { host: 'example.com:3000', 'x-forwarded-proto': 'https' } }), 'ws://example.com:3000');
+  assert.equal(websocketOrigin({ secure: true, headers: { host: 'example.com', 'x-forwarded-proto': 'http' } }), 'wss://example.com');
+  assert.equal(websocketOrigin({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https' } }), 'ws://example.com');
 
   for (const host of [
     '', 'example.com\nevil', 'example.com\revil', 'example.com evil', 'example.com,evil',
@@ -167,7 +277,7 @@ test('same-origin WebSocket source matches scheme/host/port and rejects unsafe o
   ]) assert.equal(websocketOrigin({ secure: false, headers: { host } }), null, JSON.stringify(host));
 });
 
-test('HSTS is production-only and emitted only for secure requests, including Render forwarded HTTPS', () => {
+test('HSTS is production-only and emitted only for trusted secure requests; raw forwarding cannot inject it', () => {
   const previousNodeEnv = process.env.NODE_ENV;
   try {
     process.env.NODE_ENV = 'test';
@@ -177,9 +287,13 @@ test('HSTS is production-only and emitted only for secure requests, including Re
     process.env.NODE_ENV = 'production';
     assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com' } }).headers['strict-transport-security'], undefined);
     assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'http' } }).headers['strict-transport-security'], undefined);
+    assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https' } }).headers['strict-transport-security'], undefined);
+    assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https,http' } }).headers['strict-transport-security'], undefined);
+    assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'http,https' } }).headers['strict-transport-security'], undefined);
     assert.equal(securityHeaders({ secure: true, headers: { host: 'example.com' } }).headers['strict-transport-security'], HSTS_VALUE);
-    assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https' } }).headers['strict-transport-security'], HSTS_VALUE);
-    assert.equal(securityHeaders({ secure: false, headers: { host: 'example.com', 'x-forwarded-proto': 'https,http' } }).headers['strict-transport-security'], HSTS_VALUE);
+    assert.equal(securityHeaders({ secure: true, headers: { host: 'example.com', 'x-forwarded-proto': 'http' } }).headers['strict-transport-security'], HSTS_VALUE);
+    assert.equal(securityHeaders({ secure: true, headers: { host: 'example.com', 'x-forwarded-proto': 'https,http' } }).headers['strict-transport-security'], HSTS_VALUE);
+    assert.equal(securityHeaders({ secure: true, headers: { host: 'example.com', 'x-forwarded-proto': 'http,https' } }).headers['strict-transport-security'], HSTS_VALUE);
     assert.ok(HSTS_VALUE.includes('max-age=31536000'));
     assert.ok(HSTS_VALUE.includes('includeSubDomains'));
   } finally {

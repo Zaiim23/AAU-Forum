@@ -3,6 +3,7 @@ require('dotenv').config();
 const http = require('http');
 const session = require('express-session');
 const { Server } = require('socket.io');
+const { createRateLimiter } = require('./services/rateLimitService');
 const connectDatabase = require('./config/database');
 const { Conversation, dbUser } = require('./models/noteModel');
 const { tPost, Event, Poll } = require('./models/noteModel');
@@ -59,6 +60,22 @@ async function authenticateSocket(socket) {
 
 const protectedEventQueues = new WeakMap();
 const notificationQueues = new Map();
+const notificationSocketRateLimiter = createRateLimiter({
+  limit: 30,
+  windowMs: 5 * 60 * 1000,
+  keyGenerator: userId => userId
+});
+
+function checkNotificationRateLimit(socket) {
+  const userId = socket.data.userId;
+  if (!userId) return false;
+  const result = notificationSocketRateLimiter.check(`notifications:${userId}`);
+  if (!result.allowed) {
+    socket.emit('notification:rate-limited', { retryAfter: result.retryAfter });
+    return false;
+  }
+  return true;
+}
 
 io.on('connection', async socket => {
   const user = await authenticateSocket(socket);
@@ -125,10 +142,12 @@ io.on('connection', async socket => {
   }));
   socket.on('notifications:clear', () => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;
+    if (!checkNotificationRateLimit(socket)) return;
     await clearNotifications(app, io, socket.data.userId, socket.request.session);
   }));
   socket.on('notifications:remove', notificationId => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;
+    if (!checkNotificationRateLimit(socket)) return;
 
     await updateNotificationCount(
       app,

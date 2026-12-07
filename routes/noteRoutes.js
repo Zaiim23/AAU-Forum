@@ -9,11 +9,42 @@ const { secureImageUpload } = require('../services/secureImageUpload');
 const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
 const OTP_REQUEST_WINDOW_MS = 15 * 60 * 1000;
 const OTP_VERIFICATION_WINDOW_MS = 15 * 60 * 1000;
+const AUTHENTICATED_WRITE_WINDOW_MS = 5 * 60 * 1000;
+const COMMENT_WINDOW_MS = 5 * 60 * 1000;
+const EVENT_CREATION_WINDOW_MS = 60 * 60 * 1000;
+
+function requestEmail(req) {
+  const body = req?.body;
+  return body !== null && typeof body === 'object' && !Array.isArray(body) && typeof body.email === 'string'
+    ? body.email.trim().toLowerCase()
+    : '';
+}
+
+function requestActorKey(req) {
+  const id = req?.user?._id;
+  if (id !== null && id !== undefined) {
+    try {
+      const value = id.toString().trim();
+      if (value) return `user:${value}`;
+    } catch { /* fall back to client IP for malformed injected identity */ }
+  }
+  return `ip:${defaultKeyGenerator(req)}`;
+}
+
+function namespacedEmailKey(namespace, req) {
+  return `${namespace}:${normalizeRateLimitKey(requestEmail(req))}`;
+}
 
 const registrationRateLimiter = createRateLimiter({
   limit: 5,
   windowMs: REGISTRATION_WINDOW_MS,
   keyGenerator: req => `registration-ip:${defaultKeyGenerator(req)}`
+});
+
+const registrationEmailRateLimiter = createRateLimiter({
+  limit: 5,
+  windowMs: REGISTRATION_WINDOW_MS,
+  keyGenerator: req => namespacedEmailKey('registration-email', req)
 });
 
 const otpRequestRateLimiter = createRateLimiter({
@@ -22,22 +53,46 @@ const otpRequestRateLimiter = createRateLimiter({
   keyGenerator: req => `email-otp-request-ip:${defaultKeyGenerator(req)}`
 });
 
+const otpRequestEmailRateLimiter = createRateLimiter({
+  limit: 3,
+  windowMs: OTP_REQUEST_WINDOW_MS,
+  keyGenerator: req => namespacedEmailKey('email-otp-request-email', req)
+});
+
 const otpVerificationIpRateLimiter = createRateLimiter({
   limit: 10,
   windowMs: OTP_VERIFICATION_WINDOW_MS,
   keyGenerator: req => `email-otp-verify-ip:${defaultKeyGenerator(req)}`
 });
 
+const otpVerificationEmailRateLimiter = createRateLimiter({
+  limit: 5,
+  windowMs: OTP_VERIFICATION_WINDOW_MS,
+  keyGenerator: req => namespacedEmailKey('email-otp-verify-email', req)
+});
+
 const otpVerificationAccountRateLimiter = createRateLimiter({
   limit: 5,
   windowMs: OTP_VERIFICATION_WINDOW_MS,
-  keyGenerator: req => {
-    const body = req.body;
-    const email = body && typeof body === 'object' && !Array.isArray(body) && typeof body.email === 'string'
-      ? body.email.trim().toLowerCase()
-      : '';
-    return `email-otp-verify-account:${defaultKeyGenerator(req)}|${normalizeRateLimitKey(email)}`;
-  }
+  keyGenerator: req => `email-otp-verify-account:${defaultKeyGenerator(req)}|${normalizeRateLimitKey(requestEmail(req))}`
+});
+
+const commentRateLimiter = createRateLimiter({
+  limit: 30,
+  windowMs: COMMENT_WINDOW_MS,
+  keyGenerator: req => `comment:${requestActorKey(req)}`
+});
+
+const authenticatedWriteRateLimiter = createRateLimiter({
+  limit: 60,
+  windowMs: AUTHENTICATED_WRITE_WINDOW_MS,
+  keyGenerator: req => `authenticated-write:${requestActorKey(req)}`
+});
+
+const eventCreationRateLimiter = createRateLimiter({
+  limit: 10,
+  windowMs: EVENT_CREATION_WINDOW_MS,
+  keyGenerator: req => `event-creation:${requestActorKey(req)}`
 });
 
 const router = express.Router();
@@ -63,7 +118,7 @@ router.get('/settings', requireLogin, noteController.settingsPage);
 router.get('/profile/:id', noteController.getProfile);
 router.post('/logout', noteController.logout);
 
-router.post('/email-otp/request', otpRequestRateLimiter.middleware, async (req, res) => {
+router.post('/email-otp/request', otpRequestRateLimiter.jsonMiddleware, otpRequestEmailRateLimiter.jsonMiddleware, async (req, res) => {
   const emailOtpService = req.app.get('emailOtpService');
   if (!emailOtpService || typeof emailOtpService.requestOtp !== 'function') {
     return res.status(503).json({ ok: false, message: 'Unable to request a login code. Please try again later.' });
@@ -72,8 +127,9 @@ router.post('/email-otp/request', otpRequestRateLimiter.middleware, async (req, 
   return createEmailOtpController({ emailOtpService })(req, res);
 });
 router.post('/email-otp/verify',
-  otpVerificationIpRateLimiter.middleware,
-  otpVerificationAccountRateLimiter.middleware,
+  otpVerificationIpRateLimiter.jsonMiddleware,
+  otpVerificationEmailRateLimiter.jsonMiddleware,
+  otpVerificationAccountRateLimiter.jsonMiddleware,
   async (req, res) => {
     try {
       return await createEmailOtpVerificationController({
@@ -88,26 +144,32 @@ router.post('/email-otp/verify',
     }
   }
 );
-router.post('/register', registrationRateLimiter.middleware, noteController.createUser);
-router.post('/settings/update', requireLogin, noteController.updateSettings);
-router.post('/addTP', requireLogin, noteController.createTPost);
-router.post('/addComment', requireLogin, noteController.addComment);
-router.post('/deleteComment', requireLogin, noteController.deleteComment);
-router.post('/delete/:id', requireLogin, noteController.deleteNote);
-router.post('/addPoll', requireLogin, noteController.addPoll);
-router.post('/votePoll/:id', requireLogin, noteController.votePoll);
-router.post('/Messages/sendMessage', requireLogin, noteController.sendMessages);
-router.post('/createConversation', requireLogin, noteController.createConversation);
-router.post('/createEvent', requireLogin, imageUpload('picture'), noteController.createEvent);
-router.post('/attendEvent/:id', requireLogin, noteController.attendEvent);
-router.post('/deleteEvent/:id', requireLogin, noteController.deleteEvent);
-router.post('/deletePoll/:id', requireLogin, noteController.deletePoll);
+router.post('/register', registrationRateLimiter.middleware, registrationEmailRateLimiter.middleware, noteController.createUser);
+router.post('/settings/update', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.updateSettings);
+router.post('/addTP', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.createTPost);
+router.post('/addComment', requireLogin, commentRateLimiter.middleware, noteController.addComment);
+router.post('/deleteComment', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.deleteComment);
+router.post('/delete/:id', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.deleteNote);
+router.post('/addPoll', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.addPoll);
+router.post('/votePoll/:id', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.votePoll);
+router.post('/Messages/sendMessage', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.sendMessages);
+router.post('/createConversation', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.createConversation);
+router.post('/createEvent', requireLogin, eventCreationRateLimiter.middleware, imageUpload('picture'), noteController.createEvent);
+router.post('/attendEvent/:id', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.attendEvent);
+router.post('/deleteEvent/:id', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.deleteEvent);
+router.post('/deletePoll/:id', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.deletePoll);
 
 function resetAuthRateLimiters() {
   registrationRateLimiter.reset();
+  registrationEmailRateLimiter.reset();
   otpRequestRateLimiter.reset();
+  otpRequestEmailRateLimiter.reset();
   otpVerificationIpRateLimiter.reset();
+  otpVerificationEmailRateLimiter.reset();
   otpVerificationAccountRateLimiter.reset();
+  commentRateLimiter.reset();
+  authenticatedWriteRateLimiter.reset();
+  eventCreationRateLimiter.reset();
 }
 
 module.exports = router;

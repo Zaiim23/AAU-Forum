@@ -27,14 +27,7 @@ function generateCspNonce() {
 }
 
 function requestIsSecure(req) {
-  if (req?.secure === true) return true;
-
-  let forwardedProto;
-  if (typeof req?.get === 'function') forwardedProto = req.get('x-forwarded-proto');
-  else forwardedProto = req?.headers?.['x-forwarded-proto'];
-  if (Array.isArray(forwardedProto)) forwardedProto = forwardedProto[0];
-  if (typeof forwardedProto !== 'string') return false;
-  return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
+  return req?.secure === true;
 }
 
 function websocketOrigin(req) {

@@ -996,9 +996,9 @@ test('event-picture is the only protected upload route; no legacy diskStorage/mu
   assert.equal(source.includes('.originalname.replace'), false);
   assert.equal(source.includes('imageUpload.single'), false);
 
-  assert.ok(source.includes("router.post('/register', registrationRateLimiter.middleware, noteController.createUser);"));
-  assert.ok(source.includes("router.post('/settings/update', requireLogin, noteController.updateSettings);"));
-  assert.ok(source.includes("router.post('/createEvent', requireLogin, imageUpload('picture'), noteController.createEvent);"));
+  assert.ok(source.includes("router.post('/register', registrationRateLimiter.middleware, registrationEmailRateLimiter.middleware, noteController.createUser);"));
+  assert.ok(source.includes("router.post('/settings/update', requireLogin, authenticatedWriteRateLimiter.middleware, noteController.updateSettings);"));
+  assert.ok(source.includes("router.post('/createEvent', requireLogin, eventCreationRateLimiter.middleware, imageUpload('picture'), noteController.createEvent);"));
   assert.equal(source.includes("imageUpload('profilePic')"), false);
 
   const appSource = fs.readFileSync(path.join(repositoryRoot, 'appFactory.js'), 'utf8');

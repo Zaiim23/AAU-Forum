@@ -6,6 +6,7 @@ const DEFAULT_LIMIT = 100;
 const DEFAULT_WINDOW_MS = 60 * 1000;
 const DEFAULT_MAX_KEYS = 10000;
 const UNKNOWN_KEY = 'unknown';
+const RATE_LIMIT_MESSAGE = 'Too many requests. Please try again later.';
 
 function isSafePositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
@@ -173,22 +174,28 @@ function createRateLimiter(options = {}) {
     }
   }
 
-  function middleware(req, res, next) {
+  function reject(req, res, retryAfter, json) {
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429);
+    if (json) return res.json({ ok: false, message: RATE_LIMIT_MESSAGE });
+    return res.render('error', { error: RATE_LIMIT_MESSAGE });
+  }
+
+  function runMiddleware(req, res, next, json) {
     let result;
     try {
       result = check(getKey(req));
     } catch {
       // Fail closed for rate-limiting internal errors without exposing details.
-      return res.status(429).setHeader('Retry-After', '1').render('error', { error: 'Too many requests. Please try again later.' });
+      return reject(req, res, 1, json);
     }
 
-    if (!result.allowed) {
-      res.setHeader('Retry-After', String(result.retryAfter));
-      return res.status(429).render('error', { error: 'Too many requests. Please try again later.' });
-    }
-
+    if (!result.allowed) return reject(req, res, result.retryAfter, json);
     return next();
   }
+
+  function middleware(req, res, next) { return runMiddleware(req, res, next, false); }
+  function jsonMiddleware(req, res, next) { return runMiddleware(req, res, next, true); }
 
   function reset() {
     store.clear();
@@ -205,6 +212,7 @@ function createRateLimiter(options = {}) {
 
   return {
     middleware,
+    jsonMiddleware,
     check,
     reset,
     size,

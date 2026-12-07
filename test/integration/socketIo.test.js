@@ -121,6 +121,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
           }
         };
       }
+      if (id === './services/rateLimitService') {
+        return require(path.join(repositoryRoot, 'services', 'rateLimitService'));
+      }
       if (id === './services/socketIoService') {
         return require(path.join(repositoryRoot, 'services', 'socketIoService'));
       }
@@ -332,6 +335,36 @@ async function startSocketTestServer(conversationFinder, dbUserFinder) {
 async function settleImmediate() {
   await new Promise(resolve => setImmediate(resolve));
 }
+
+test('notification mutations are rate limited per user; retry metadata emitted; other users + protected events are unaffected', async () => {
+  const testServer = await startSocketTestServer();
+  const userId = '1'.repeat(24);
+  const otherUserId = '2'.repeat(24);
+  try {
+    const client = await testServer.connectAuthenticated(userId);
+    const otherClient = await testServer.connectAuthenticated(otherUserId);
+
+    async function clearAndWait(target) {
+      const count = once(target, 'notification:count');
+      target.emit('notifications:clear');
+      await count;
+    }
+
+    for (let i = 0; i < 30; i += 1) await clearAndWait(client); // 30 per user per five minutes
+    const rejectedPromise = once(client, 'notification:rate-limited');
+    client.emit('notifications:clear');
+    const [payload] = await rejectedPromise;
+    assert.ok(Number.isSafeInteger(payload.retryAfter) && payload.retryAfter >= 1);
+    assert.ok(payload.retryAfter <= 300);
+
+    await clearAndWait(otherClient); // not a global lockout
+    // Notification throttling does not consume/block protected room operations.
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const joined = waitForRoom(serverSocket, `post:${POST_ID}`);
+    client.emit('post:join', POST_ID);
+    await joined;
+  } finally { await testServer.close(); }
+});
 
 function waitForRoom(serverSocket, room) {
   if (serverSocket.rooms.has(room)) return Promise.resolve();

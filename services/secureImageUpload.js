@@ -810,7 +810,15 @@ function secureImageUpload(fieldName, options = {}) {
 
   const memoryUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: maxFileSize, files: 1 },
+    limits: {
+      fileSize: maxFileSize,
+      files: 1,
+      fields: 32,
+      parts: 34,
+      fieldSize: 32 * 1024,
+      fieldNameSize: 128,
+      headerPairs: 50
+    },
     fileFilter(req, file, callback) {
       const claimedMime = typeof file.mimetype === 'string' ? file.mimetype.trim().toLowerCase() : '';
       if (claimedMime && !ALLOWED_CLAIMED_MIMES.has(claimedMime)) return callback(invalidUploadError());
