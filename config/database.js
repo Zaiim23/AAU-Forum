@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { logSafeError } = require('../services/safeLogging');
 
 async function connectDatabase({ required = false } = {}) {
   if (!process.env.MONGODB_URI || !process.env.MONGODB_URI.trim()) {
@@ -13,7 +14,7 @@ async function connectDatabase({ required = false } = {}) {
     return true;
   } catch (error) {
     if (required) throw error;
-    console.error('MongoDB connection error:', error.message);
+    logSafeError('MongoDB connection error', error);
     return false;
   }
 }

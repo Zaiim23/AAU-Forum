@@ -235,7 +235,7 @@ test('appFactory classifies body-parser rejection precisely without misclassifyi
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ _csrf: csrf })
     });
     await rejectedResponse(response, 500, 'Something went wrong. Please try again.', 'unrelated status 413');
-    assert.ok(consoleError.mock.calls.some(call => call.arguments[0]?.message === 'secret internal details'));
+    assert.ok(consoleError.mock.calls.some(call => call.arguments[1]?.message === 'secret internal details'));
 
     // Unknown errors retain generic safe 500 handling.
     response = await fetch(server.url + '/__unrelated-500', {

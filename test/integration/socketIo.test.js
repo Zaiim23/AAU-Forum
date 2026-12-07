@@ -130,6 +130,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       if (id === './services/sessionOperationTracker') {
         return require(path.join(repositoryRoot, 'services', 'sessionOperationTracker'));
       }
+      if (id === './services/safeLogging') {
+        return require(path.join(repositoryRoot, 'services', 'safeLogging'));
+      }
       if (id === './services/gracefulShutdown') {
         return require(path.join(repositoryRoot, 'services', 'gracefulShutdown'));
       }
@@ -412,6 +415,26 @@ test('Socket.IO accepts connection and disconnection without MongoDB', async () 
   } finally {
     await testServer.close();
   }
+});
+
+test('async Socket.IO rejection is contained and per-socket queue remains usable', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const originalJoin = serverSocket.join.bind(serverSocket);
+    serverSocket.join = async () => { throw new Error('sessionID=session-secret password=hunter2'); };
+    // The injected rejection contains secret markers; shared safe logging receives only the Error object.
+    client.emit('post:join', POST_ID);
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    serverSocket.join = originalJoin;
+    const joined = waitForRoom(serverSocket, `post:${POST_ID}`);
+    client.emit('post:join', POST_ID);
+    await joined;
+  } finally { await testServer.close(); }
 });
 
 test('unauthenticated sockets connect but receive no authenticated behavior', async () => {

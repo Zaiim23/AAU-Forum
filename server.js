@@ -13,6 +13,7 @@ const { createApp } = require('./appFactory');
 const { createSessionStore } = require('./services/sessionStore');
 const { trackSessionOperations } = require('./services/sessionOperationTracker');
 const { createGracefulShutdown, registerGracefulShutdown } = require('./services/gracefulShutdown');
+const { logSafeError } = require('./services/safeLogging');
 const {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_MS,
@@ -94,8 +95,9 @@ async function authenticateSocket(socket) {
     if (!Number.isSafeInteger(user.sessionVersion) || user.sessionVersion < 0) return null;
     if (user.sessionVersion !== sessionUser.sessionVersion) return null;
     return user;
-  } catch {
+  } catch (error) {
     // Do not expose database errors or internal details to socket clients.
+    logSafeError('Socket.IO authentication database check failed', error);
     return null;
   }
 }
@@ -126,7 +128,8 @@ function registerSocketHandlers() {
 
   const userId = user._id.toString();
   socket.data.userId = userId;
-  socket.join(`user:${userId}`);
+  try { await socket.join(`user:${userId}`); }
+  catch (error) { logSafeError('Socket.IO user room join failed', error); }
   socket.emit('notifications:init', {
     notifications: app.get('notifications').get(userId) || [],
     count: app.get('notificationCounts').get(userId) || 0
@@ -134,9 +137,10 @@ function registerSocketHandlers() {
   socket.on('conversation:join', async id => {
     try {
       const conversation = await Conversation.findOne({ _id: id, participants: userId });
-      if (conversation) socket.join(`conversation:${id}`);
-    } catch {
+      if (conversation) await socket.join(`conversation:${id}`);
+    } catch (error) {
       // Do not expose database errors or internal details to socket clients.
+      logSafeError('Socket.IO conversation membership check failed', error);
     }
   });
   // Room authorization matches the existing application access policy:
@@ -207,7 +211,9 @@ function registerSocketHandlers() {
 // room joins, and persistence cannot interleave on a single socket.
 function scheduleProtectedEvent(socket, handler) {
   const previous = protectedEventQueues.get(socket) || Promise.resolve();
-  const result = previous.then(() => handler()).catch(() => {});
+  const result = previous.then(() => handler()).catch(error => {
+    logSafeError('Socket.IO protected event failed', error);
+  });
   protectedEventQueues.set(socket, result);
   result.then(() => {
     if (protectedEventQueues.get(socket) === result) protectedEventQueues.delete(socket);
@@ -221,7 +227,10 @@ function scheduleProtectedEvent(socket, handler) {
 function scheduleNotificationOperation(userId, task) {
   const key = userId.toString();
   const previous = notificationQueues.get(key) || Promise.resolve();
-  const result = previous.then(() => task()).catch(() => false);
+  const result = previous.then(() => task()).catch(error => {
+    logSafeError('Socket.IO notification operation failed', error);
+    return false;
+  });
   const tail = result.then(() => undefined, () => undefined);
   notificationQueues.set(key, tail);
   tail.then(() => {
@@ -277,9 +286,10 @@ async function updateNotificationCount(appInstance, ioInstance, userId, sessionO
     // Persist first; on failure leave both maps and session unchanged.
     try {
       await persistSessionNotificationCount(sessionObject, count);
-    } catch {
+    } catch (error) {
       // Do not emit a successful update when persistence fails. No internal
       // error details are exposed to clients.
+      logSafeError('Session notification persistence failed', error);
       return false;
     }
 
@@ -326,6 +336,7 @@ function reloadSession(socket) {
 
         // Any store error rejects; never fall back to req.session.
         if (error) {
+          logSafeError('Session store read failed', error);
           resolve(null);
           return;
         }
@@ -362,15 +373,17 @@ function reloadSession(socket) {
           // use the freshly retrieved session, not the stale handshake snapshot.
           req.session = freshSession;
           resolve(freshSession);
-        } catch {
+        } catch (error) {
           // Recreating a malformed session fails closed.
+          logSafeError('Session restoration failed', error);
           resolve(null);
         }
       });
-    } catch {
+    } catch (error) {
       if (called) return;
       called = true;
       // Thrown store retrieval error rejects; never fall back to req.session.
+      logSafeError('Session store read failed', error);
       resolve(null);
     }
   });
@@ -392,8 +405,9 @@ async function requireRevalidatedAuthentication(socket) {
 
     socket.data.userId = user._id.toString();
     return true;
-  } catch {
+  } catch (error) {
     // Do not expose database errors or internal details to socket clients.
+    logSafeError('Socket.IO session revalidation failed', error);
     return false;
   }
 }
@@ -473,9 +487,9 @@ async function start(options = {}) {
 if (require.main === module) {
   registerGracefulShutdown(shutdown);
   start().catch(async error => {
-    console.error('Unable to start AAU-Forum.', error);
+    logSafeError('Unable to start AAU-Forum.', error);
     try { await shutdown(); }
-    catch (shutdownError) { console.error('Startup cleanup failed.', shutdownError); }
+    catch (shutdownError) { logSafeError('Startup cleanup failed.', shutdownError); }
     process.exitCode = 1;
   });
 }

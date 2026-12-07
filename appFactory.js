@@ -8,6 +8,53 @@ const { establishAuthenticatedSession } = require('./services/sessionService');
 const { dbUser } = require('./models/noteModel');
 const { safeLocalUrl, safeImageUrl, safeProfileHref } = require('./public/js/safeNavigation');
 const { safeUploadsStatic } = require('./services/secureImageUpload');
+const { logSafeError } = require('./services/safeLogging');
+
+function renderSafeError(res, status, message, originalError, event) {
+  const eventName = event || 'Unable to render safe error response';
+
+  if (res.headersSent) {
+    logSafeError(eventName, originalError);
+    try { res.end(); } catch { /* No safe response can be sent. */ }
+    return undefined;
+  }
+
+  function sendSafeFallback() {
+    if (res.headersSent) {
+      try { res.end(); } catch { /* No safe response can be sent. */ }
+      return;
+    }
+    try { res.type('text/plain').send(message); }
+    catch (fallbackError) {
+      logSafeError('Unable to send safe error fallback', fallbackError);
+      try { res.end(); } catch { /* Connection cleanup is handled by Express. */ }
+    }
+  }
+
+  function handleRenderFailure(renderError) {
+    logSafeError(eventName, renderError);
+    sendSafeFallback();
+  }
+
+  try {
+    return res.status(status).render('error', { error: message }, (renderError, rendered) => {
+      if (!renderError) {
+        try { res.send(rendered); }
+        catch (fallbackError) { handleRenderFailure(fallbackError); }
+        return;
+      }
+      handleRenderFailure(renderError);
+    });
+  } catch (renderError) {
+    handleRenderFailure(renderError);
+    return undefined;
+  }
+}
+
+function readErrorProperty(error, property) {
+  try { return error?.[property]; }
+  catch { return undefined; }
+}
 
 function createApp({
   sessionMiddleware,
@@ -78,34 +125,34 @@ function createApp({
     res.locals.notifications = res.locals.notifications || [];
     res.locals.notificationCount = res.locals.notificationCount || 0;
 
-    if (error && (error.type === 'entity.too.large' || error.type === 'parameters.too.many')) {
-      return res.status(413).render('error', { error: 'Request body is too large.' });
+    if (error && (readErrorProperty(error, 'type') === 'entity.too.large' || readErrorProperty(error, 'type') === 'parameters.too.many')) {
+      return renderSafeError(res, 413, 'Request body is too large.', error, 'Unable to render request-too-large response');
     }
-    if (error && error.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).render('error', { error: 'Image file is too large.' });
-    }
-    if (
-      error && (
-        error.type === 'entity.parse.failed' ||
-        error.type === 'request.aborted' ||
-        error.type === 'querystring.parse.rangeError' ||
-        error.type === 'request.size.invalid' ||
-        error.code === 'ECONNRESET'
-      )
-    ) {
-      return res.status(400).render('error', { error: 'Malformed or aborted request.' });
+    if (error && readErrorProperty(error, 'code') === 'LIMIT_FILE_SIZE') {
+      return renderSafeError(res, 400, 'Image file is too large.', error, 'Unable to render image-size response');
     }
     if (
       error && (
-        error.code === 'INVALID_IMAGE_UPLOAD' ||
-        error.name === 'MulterError' ||
-        error.message === 'Only image files are allowed'
+        readErrorProperty(error, 'type') === 'entity.parse.failed' ||
+        readErrorProperty(error, 'type') === 'request.aborted' ||
+        readErrorProperty(error, 'type') === 'querystring.parse.rangeError' ||
+        readErrorProperty(error, 'type') === 'request.size.invalid' ||
+        readErrorProperty(error, 'code') === 'ECONNRESET'
       )
     ) {
-      return res.status(400).render('error', { error: 'Only image files are allowed' });
+      return renderSafeError(res, 400, 'Malformed or aborted request.', error, 'Unable to render malformed-request response');
     }
-    console.error(error);
-    res.status(500).render('error', { error: 'Something went wrong. Please try again.' });
+    if (
+      error && (
+        readErrorProperty(error, 'code') === 'INVALID_IMAGE_UPLOAD' ||
+        readErrorProperty(error, 'name') === 'MulterError' ||
+        readErrorProperty(error, 'message') === 'Only image files are allowed'
+      )
+    ) {
+      return renderSafeError(res, 400, 'Only image files are allowed', error, 'Unable to render upload rejection');
+    }
+    logSafeError('Unhandled application error', error);
+    return renderSafeError(res, 500, 'Something went wrong. Please try again.', error, 'Unable to render safe error response');
   });
 
   return app;

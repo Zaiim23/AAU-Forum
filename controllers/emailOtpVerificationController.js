@@ -2,6 +2,7 @@
 
 const mongoose = require('mongoose');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
+const { logSafeError } = require('../services/safeLogging');
 
 const OTP_PATTERN = /^[0-9]{6}$/;
 const GENERIC_FAILURE_MESSAGE = 'Unable to verify login code.';
@@ -77,8 +78,9 @@ function createEmailOtpVerificationController({
     try {
       // Always consult OTP verification first, so unknown/unverified accounts are not distinguishable by this ordering.
       verified = await otpStore.verify(email, otp, otpSecret);
-    } catch {
+    } catch (error) {
       // OTP storage/database errors are generic; do not expose hashes, secrets, or internals.
+      logSafeError('Email OTP verification store failed', error);
       return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
     }
 
@@ -90,8 +92,9 @@ function createEmailOtpVerificationController({
     let user;
     try {
       user = await userModel.findOne({ emailNormalized: email });
-    } catch {
+    } catch (error) {
       // Do not expose database or internal error details; OTP may already have been consumed.
+      logSafeError('Email OTP user lookup failed', error);
       return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
     }
 
@@ -120,8 +123,9 @@ function createEmailOtpVerificationController({
           { new: true, runValidators: true }
         );
         if (!verifiedUser) return res.status(401).json({ ok: false, message: GENERIC_FAILURE_MESSAGE });
-      } catch {
+      } catch (error) {
         // OTP remains consumed; return sanitized error and never create a session before verification persistence.
+        logSafeError('Email OTP verification persistence failed', error);
         return res.status(503).json({ ok: false, message: SERVICE_FAILURE_MESSAGE });
       }
     }

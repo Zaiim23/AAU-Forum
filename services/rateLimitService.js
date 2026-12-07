@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { logSafeError } = require('./safeLogging');
 
 const DEFAULT_LIMIT = 100;
 const DEFAULT_WINDOW_MS = 60 * 1000;
@@ -117,7 +118,8 @@ function createRateLimiter(options = {}) {
     let key;
     try {
       key = keyNormalizer(rawKey);
-    } catch {
+    } catch (error) {
+      logSafeError('Rate-limit key normalization failed', error);
       key = UNKNOWN_KEY;
     }
     key = normalizeRateLimitKey(key);
@@ -169,7 +171,8 @@ function createRateLimiter(options = {}) {
   function getKey(req) {
     try {
       return keyGenerator(req);
-    } catch {
+    } catch (error) {
+      logSafeError('Rate-limit key generation failed', error);
       return UNKNOWN_KEY;
     }
   }
@@ -185,8 +188,9 @@ function createRateLimiter(options = {}) {
     let result;
     try {
       result = check(getKey(req));
-    } catch {
+    } catch (error) {
       // Fail closed for rate-limiting internal errors without exposing details.
+      logSafeError('Rate-limit check failed', error);
       return reject(req, res, 1, json);
     }
 

@@ -81,7 +81,7 @@ test('missing and invalid email input is rejected safely without invoking servic
   }
 });
 
-test('service failure is safe and does not expose provider, OTP, secret, or internal details', async t => {
+test('service failure is safe and does not expose provider, OTP, secret, or internal details; server log is sanitized', async t => {
   const logs = [];
   const errorMock = t.mock.method(console, 'error', (...args) => logs.push(args));
   t.after(() => errorMock.mock.restore());
@@ -102,7 +102,11 @@ test('service failure is safe and does not expose provider, OTP, secret, or inte
   assert.ok(!JSON.stringify(res.jsonCalls).includes('secret'));
   assert.ok(!JSON.stringify(res.jsonCalls).includes('provider'));
   assert.ok(!JSON.stringify(res.jsonCalls).includes('Mongo'));
-  assert.equal(logs.length, 0);
+  assert.equal(logs.length, 1);
+  const serializedLogs = JSON.stringify(logs);
+  assert.ok(!serializedLogs.includes('123456'));
+  assert.ok(!serializedLogs.includes('secret provider token and OTP 123456 and Mongo details'));
+  assert.ok(!serializedLogs.includes('hunter2'));
 });
 
 test('service return value cannot leak OTP or secrets', async () => {

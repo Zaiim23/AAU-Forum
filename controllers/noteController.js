@@ -4,6 +4,7 @@ const { destroySession } = require('../services/sessionService');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 const { safeLocalUrl } = require('../public/js/safeNavigation');
 const { removeUploadedFile } = require('../services/secureImageUpload');
+const { logSafeError } = require('../services/safeLogging');
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -160,8 +161,9 @@ exports.createUser = async (req, res) => {
       if (!duplicate) {
         try {
           await emailOtpService.requestOtp(emailNormalized);
-        } catch {
+        } catch (error) {
           // Account remains unverified and OTP is not invalidated; safe generic response only.
+          logSafeError('Registration OTP request failed', error);
           return res.status(202).render('createAcc', {
             error: 'Registration initiated. If email delivery failed, request another verification code.',
             form
@@ -184,6 +186,7 @@ exports.createUser = async (req, res) => {
         form: { email: String(req.body?.email || '').trim(), username: String(req.body?.username || '').trim(), semester: String(req.body?.semester || '').trim() }
       });
     }
+    logSafeError('Registration failed', error);
     return res.status(500).render('error', { error: 'Unable to create your account. Please try again later.' });
   }
 };

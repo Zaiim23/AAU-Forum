@@ -1,5 +1,7 @@
 'use strict';
 
+const { logSafeError } = require('../services/safeLogging');
+
 const EMAIL_MAX_LENGTH = 254;
 const LOCAL_PART_MAX_LENGTH = 64;
 const DOMAIN_MAX_LENGTH = 253;
@@ -61,8 +63,9 @@ function createEmailOtpController({ emailOtpService } = {}) {
 
     try {
       await emailOtpService.requestOtp(email);
-    } catch {
+    } catch (error) {
       // Do not expose OTP storage, email provider, secret, or internal service errors.
+      logSafeError('Email OTP request service failed', error);
       return res.status(503).json({ ok: false, message: GENERIC_FAILURE_MESSAGE });
     }
 

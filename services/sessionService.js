@@ -3,6 +3,7 @@
 const { randomBytes } = require('node:crypto');
 const mongoose = require('mongoose');
 const { generateCsrfToken, CSRF_SESSION_KEY } = require('./csrfService');
+const { logSafeError } = require('./safeLogging');
 
 const SESSION_COOKIE_NAME = 'aau-forum.sid';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -128,7 +129,11 @@ async function establishAuthenticatedSession(session, { userId, sessionVersion }
     throw new TypeError('A session with save() is required.');
   }
 
-  await callbackPromise(callback => session.regenerate(callback));
+  try { await callbackPromise(callback => session.regenerate(callback)); }
+  catch (error) {
+    logSafeError('Session regeneration failed', error);
+    throw error;
+  }
 
   // express-session regeneration replaces req.session; always persist the regenerated session.
   const regeneratedSession = session.req?.session || session;
@@ -141,7 +146,11 @@ async function establishAuthenticatedSession(session, { userId, sessionVersion }
   // Regeneration clears session data; install a fresh CSRF token and never reuse the old one.
   regeneratedSession[CSRF_SESSION_KEY] = generateCsrfToken();
 
-  await callbackPromise(callback => regeneratedSession.save(callback));
+  try { await callbackPromise(callback => regeneratedSession.save(callback)); }
+  catch (error) {
+    logSafeError('Session persistence failed', error);
+    throw error;
+  }
 }
 
 async function destroySession(req, res, {
@@ -158,7 +167,11 @@ async function destroySession(req, res, {
       throw new TypeError('A session with destroy() is required.');
     }
 
-    await callbackPromise(callback => req.session.destroy(callback));
+    try { await callbackPromise(callback => req.session.destroy(callback)); }
+    catch (error) {
+      logSafeError('Session destruction failed', error);
+      throw error;
+    }
   } finally {
     res.clearCookie(cookieName, sessionCookieClearOptions(secure));
   }

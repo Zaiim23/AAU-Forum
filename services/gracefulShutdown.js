@@ -1,5 +1,7 @@
 'use strict';
 
+const { logSafeError } = require('./safeLogging');
+
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
 
 function withTimeout(promise, timeoutMs, label, onTimeout = null) {
@@ -76,7 +78,7 @@ function createGracefulShutdown({
   return shutdown;
 }
 
-function registerGracefulShutdown(shutdown, target = process, onError = error => { console.error(error); target.exitCode = 1; }) {
+function registerGracefulShutdown(shutdown, target = process, onError = error => { logSafeError('Graceful shutdown failed', error); target.exitCode = 1; }) {
   if (typeof shutdown !== 'function') throw new TypeError('shutdown must be a function.');
   if (!target || typeof target.on !== 'function') throw new TypeError('A signal target is required.');
 
