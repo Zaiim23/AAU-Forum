@@ -111,6 +111,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
         Event,
         Poll
       };
+      if (id === './middleware/originSecurity') {
+        return require(path.join(repositoryRoot, 'middleware', 'originSecurity'));
+      }
       if (id === './appFactory') {
         return {
           createApp({ sessionMiddleware }) {

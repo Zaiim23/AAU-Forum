@@ -4,6 +4,7 @@ const noteRoutes = require('./routes/noteRoutes');
 const { exposeSessionUser } = require('./middleware/auth');
 const { csrfProtection } = require('./middleware/csrf');
 const { httpSecurity } = require('./middleware/httpSecurity');
+const { originSecurity } = require('./middleware/originSecurity');
 const { establishAuthenticatedSession } = require('./services/sessionService');
 const { dbUser } = require('./models/noteModel');
 const { safeLocalUrl, safeImageUrl, safeProfileHref } = require('./public/js/safeNavigation');
@@ -77,6 +78,8 @@ function createApp({
 
   // Browser-facing responses receive an enforced policy; CSP nonces are unique per response.
   app.use(httpSecurity);
+  // Reject browser-supplied cross-origin state changes before body processing; CSRF still applies when Origin/Referer are absent.
+  app.use(originSecurity);
 
   if (
     emailOtpService !== undefined &&

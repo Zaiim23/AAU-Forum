@@ -14,6 +14,7 @@ const { createSessionStore } = require('./services/sessionStore');
 const { trackSessionOperations } = require('./services/sessionOperationTracker');
 const { createGracefulShutdown, registerGracefulShutdown } = require('./services/gracefulShutdown');
 const { logSafeError } = require('./services/safeLogging');
+const { socketIoAllowRequest } = require('./middleware/originSecurity');
 const {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_MS,
@@ -48,7 +49,11 @@ function createForumServer({ sessionMiddleware, sessionStore = null } = {}) {
 
   app = createApp({ sessionMiddleware });
   server = http.createServer(app);
-  io = new Server(server);
+  io = new Server(server, {
+    allowRequest(req, callback) {
+      socketIoAllowRequest(req, callback, { trustProxy: app?.get('trust proxy') === 1 });
+    }
+  });
   activeSessionStore = sessionStore;
 
   app.set('io', io);
