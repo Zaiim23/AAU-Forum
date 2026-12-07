@@ -6,6 +6,7 @@ const { csrfProtection } = require('./middleware/csrf');
 const { establishAuthenticatedSession } = require('./services/sessionService');
 const { dbUser } = require('./models/noteModel');
 const { safeLocalUrl, safeImageUrl, safeProfileHref } = require('./public/js/safeNavigation');
+const { safeUploadsStatic } = require('./services/secureImageUpload');
 
 function createApp({
   sessionMiddleware,
@@ -54,12 +55,21 @@ function createApp({
   // CSRF runs before authenticated route middleware and before any Multer file upload handling.
   app.use(csrfProtection);
   app.use(express.static(path.join(__dirname, 'public')));
-  app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+  app.use('/uploads', safeUploadsStatic(path.join(__dirname, 'uploads')));
   app.use('/', noteRoutes);
 
   app.use((error, req, res, next) => {
-    if (error && (error.code === 'LIMIT_FILE_SIZE' || error.message === 'Only image files are allowed')) {
-      return res.status(400).render('error', { error: error.message });
+    if (error && error.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).render('error', { error: 'Image file is too large.' });
+    }
+    if (
+      error && (
+        error.code === 'INVALID_IMAGE_UPLOAD' ||
+        error.name === 'MulterError' ||
+        error.message === 'Only image files are allowed'
+      )
+    ) {
+      return res.status(400).render('error', { error: 'Only image files are allowed' });
     }
     console.error(error);
     res.status(500).render('error', { error: 'Something went wrong. Please try again.' });

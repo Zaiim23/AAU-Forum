@@ -1,11 +1,10 @@
-const path = require('path');
 const express = require('express');
-const multer = require('multer');
 const noteController = require('../controllers/noteController');
 const { createEmailOtpController } = require('../controllers/emailOtpController');
 const { createEmailOtpVerificationController } = require('../controllers/emailOtpVerificationController');
 const { requireLogin } = require('../middleware/auth');
 const { createRateLimiter, defaultKeyGenerator, normalizeRateLimitKey } = require('../services/rateLimitService');
+const { secureImageUpload } = require('../services/secureImageUpload');
 
 const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
 const OTP_REQUEST_WINDOW_MS = 15 * 60 * 1000;
@@ -42,19 +41,10 @@ const otpVerificationAccountRateLimiter = createRateLimiter({
 });
 
 const router = express.Router();
-const storage = multer.diskStorage({
-  destination: path.join(__dirname, '..', 'uploads'),
-  filename: (req, file, cb) => cb(null, `${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`)
-});
-const imageUpload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-    if (!allowed.includes(file.mimetype)) return cb(new Error('Only image files are allowed'));
-    cb(null, true);
-  }
-});
+// Secure shared upload pipeline: actual raster signature + structure, claimed
+// type/extension checks, server-generated random name, safe extension, atomic
+// create, and no disk output before validation.
+const imageUpload = fieldName => secureImageUpload(fieldName);
 
 router.get('/', noteController.getHome);
 router.get('/MyPosts', requireLogin, noteController.getMyPosts);
@@ -98,8 +88,8 @@ router.post('/email-otp/verify',
     }
   }
 );
-router.post('/register', registrationRateLimiter.middleware, imageUpload.single('profilePic'), noteController.createUser);
-router.post('/settings/update', requireLogin, imageUpload.single('profilePic'), noteController.updateSettings);
+router.post('/register', registrationRateLimiter.middleware, noteController.createUser);
+router.post('/settings/update', requireLogin, noteController.updateSettings);
 router.post('/addTP', requireLogin, noteController.createTPost);
 router.post('/addComment', requireLogin, noteController.addComment);
 router.post('/deleteComment', requireLogin, noteController.deleteComment);
@@ -108,7 +98,7 @@ router.post('/addPoll', requireLogin, noteController.addPoll);
 router.post('/votePoll/:id', requireLogin, noteController.votePoll);
 router.post('/Messages/sendMessage', requireLogin, noteController.sendMessages);
 router.post('/createConversation', requireLogin, noteController.createConversation);
-router.post('/createEvent', requireLogin, imageUpload.single('picture'), noteController.createEvent);
+router.post('/createEvent', requireLogin, imageUpload('picture'), noteController.createEvent);
 router.post('/attendEvent/:id', requireLogin, noteController.attendEvent);
 router.post('/deleteEvent/:id', requireLogin, noteController.deleteEvent);
 router.post('/deletePoll/:id', requireLogin, noteController.deletePoll);

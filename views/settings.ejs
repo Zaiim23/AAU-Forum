@@ -12,7 +12,7 @@
             
             <div class="settings-identity">
                 <a href="/profile/<%= currentUser._id %>">
-                    <img class="avatar avatar-large" src="<%= currentUser.profilePic || '/images/default.png' %>" alt="Your profile picture">
+                    <img class="avatar avatar-large" src="/images/default.png" alt="Your profile picture">
                 </a>
                 <div>
                     <strong><%= currentUser.username %></strong>
@@ -27,7 +27,7 @@
                 <p class="success-message"><%= success %></p>
             <% } %>
 
-            <form class="stack-form" method="POST" action="/settings/update" enctype="multipart/form-data">
+            <form class="stack-form" method="POST" action="/settings/update">
                 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                 <label>Name
                     <input name="username" placeholder="Your name" value="<%= currentUser.username %>" required>
@@ -42,19 +42,6 @@
                 <label>Bio
                     <textarea name="bio" maxlength="500" placeholder="Tell the community about yourself..."><%= currentUser.bio || '' %></textarea>
                 </label>
-
-                <!-- Profile photo upload. -->
-                <div class="photo-upload-section">
-                    <label for="profilePic">Profile Picture</label>
-                    <input type="file" id="profilePic" name="profilePic" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp">
-                    
-                    <div class="photo-options">
-                        <label class="checkbox-label" for="removeProfilePic">
-                            <input type="checkbox" id="removeProfilePic" name="removeProfilePic"> Remove photo
-                        </label>
-                    </div>
-                </div>
-                <!-- End profile photo upload. -->
 
                 <button class="button" type="submit">Save Changes</button>
             </form>

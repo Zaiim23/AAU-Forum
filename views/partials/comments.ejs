@@ -4,7 +4,7 @@
     <% if (!item.comments || item.comments.length === 0) { %><p class="muted" data-empty-comments>No comments yet</p><% } %>
     <% (item.comments || []).forEach(comment => { %>
       <article class="comment-card" data-comment-id="<%= comment._id %>">
-        <a href="<%= safeProfileHref(comment.user?._id) %>"><img class="avatar" src="<%= safeImageUrl(comment.user?.profilePic) || '/images/default.png' %>" alt="<%= comment.user?.username || 'User' %>"></a>
+        <a href="<%= safeProfileHref(comment.user?._id) %>"><img class="avatar" src="/images/default.png" alt="<%= comment.user?.username || 'User' %>"></a>
         <div class="comment-body">
           <div class="comment-meta"><a href="<%= safeProfileHref(comment.user?._id) %>"><strong><%= comment.user?.username || 'Unknown user' %></strong></a><small><%= formatDate(comment.createdAt) %></small></div>
           <p><%= comment.text %></p>

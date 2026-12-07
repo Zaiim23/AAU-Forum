@@ -199,23 +199,4 @@ button, .button { cursor: pointer; }
   .comment-form .button, .chat-input .button { width: 100%; }
 }
 
-.photo-upload-section {
-    display: grid;
-    gap: 8px;
-}
-.photo-upload-section input[type="file"] {
-    width: 100%;
-}
-.photo-options {
-    margin-top: 4px;
-}
-.photo-options .checkbox-label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: fit-content;
-    font-weight: 400;
-    cursor: pointer;
-    color: var(--text);
-    text-decoration: none;
-}
+/* Profile pictures are shared static defaults; no profile uploads. */

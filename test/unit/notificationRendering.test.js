@@ -334,7 +334,7 @@ test('appendComment creates safe comment DOM; malicious text, usernames, ids, pr
   assert.equal(body.children[1].children.length, 0);
 });
 
-test('appendComment preserves legitimate comment content and safe profile image URLs', () => {
+test('appendComment preserves legitimate comment content and always uses shared default profile image', () => {
   const { comments, socketHandlers } = renderAppWithNotifications();
   socketHandlers['comment:new']({
     itemId: VALID_OBJECT_ID,
@@ -354,7 +354,7 @@ test('appendComment preserves legitimate comment content and safe profile image 
   assert.ok(card);
   assert.equal(card.dataset.commentId, VALID_OBJECT_ID);
   assert.equal(card.children[0].href, `/profile/${OTHER_OBJECT_ID}`);
-  assert.equal(card.children[0].children[0].src, '/uploads/alice.png');
+  assert.equal(card.children[0].children[0].src, '/images/default.png');
   assert.equal(card.children[1].children[0].children[0].href, `/profile/${OTHER_OBJECT_ID}`);
   assert.equal(card.children[1].children[0].children[0].children[0].textContent, 'Alice');
   assert.equal(card.children[1].children[1].textContent, '<b>hello</b>'); // displayed literally

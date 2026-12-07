@@ -43,7 +43,6 @@
   const list = document.querySelector('[data-notification-list]');
   const safeNavigation = window.AAUForumSafeNavigation || {};
   const safeLocalUrl = value => safeNavigation.safeLocalUrl?.(value) || null;
-  const safeImageUrl = value => safeNavigation.safeImageUrl?.(value) || null;
   const safeProfileHref = value => safeNavigation.safeProfileHref?.(value) || '#';
 
   const renderNotifications = notifications => {
@@ -109,7 +108,7 @@
     profileLink.href = safeProfileHref(user._id);
     const avatar = document.createElement('img');
     avatar.className = 'avatar';
-    avatar.src = safeImageUrl(user.profilePic) || '/images/default.png';
+    avatar.src = '/images/default.png';
     avatar.alt = '';
     profileLink.appendChild(avatar);
 

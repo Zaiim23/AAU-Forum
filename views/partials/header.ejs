@@ -3,7 +3,7 @@
   <label class="search-wrap"><span class="sr-only">Search</span><input class="search" type="search" placeholder="Search"></label>
   <div class="header-actions">
     <% if (currentUser) { %>
-      <a class="profile-link" href="<%= safeProfileHref(currentUser._id) %>"><img class="avatar avatar-small" src="<%= safeImageUrl(currentUser.profilePic) || '/images/default.png' %>" alt="Your profile picture"><span><%= currentUser.username %></span></a>
+      <a class="profile-link" href="<%= safeProfileHref(currentUser._id) %>"><img class="avatar avatar-small" src="/images/default.png" alt="Your profile picture"><span><%= currentUser.username %></span></a>
       <a class="icon-button" href="/settings" aria-label="Settings">⚙</a>
     <% } else { %><a class="text-link" href="/login">Login</a><% } %>
     <div class="notification-wrap">

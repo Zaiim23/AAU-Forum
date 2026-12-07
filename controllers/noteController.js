@@ -3,6 +3,7 @@ const { tPost, dbUser, Conversation, Event, Poll } = require('../models/noteMode
 const { destroySession } = require('../services/sessionService');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 const { safeLocalUrl } = require('../public/js/safeNavigation');
+const { removeUploadedFile } = require('../services/secureImageUpload');
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -147,7 +148,7 @@ exports.createUser = async (req, res) => {
           sessionVersion: 0,
           username,
           semester,
-          profilePic: req.file ? `/uploads/${req.file.filename}` : null,
+          profilePic: '/images/default.png',
           bio: ''
         });
       } catch (error) {
@@ -196,9 +197,9 @@ exports.updateSettings = async (req, res) => {
       semester: String(req.body.semester || '').trim(),
       bio: String(req.body.bio || '').trim()
     };
-    if (!update.username || !update.semester) return res.render('settings', { error: 'Name and role are required.', success: null });
-    if (req.body.removeProfilePic === 'on') update.profilePic = null;
-    else if (req.file) update.profilePic = `/uploads/${req.file.filename}`;
+    if (!update.username || !update.semester) {
+      return res.status(400).render('settings', { error: 'Name and role are required.', success: null });
+    }
     const user = await dbUser.findByIdAndUpdate(req.user._id, update, { new: true, runValidators: true });
     // Keep new minimal authenticated sessions minimal; req.user receives the freshly loaded profile.
     req.user = user;
@@ -232,6 +233,7 @@ exports.createEvent = async (req, res) => {
     });
     res.redirect('/Events');
   } catch (error) {
+    await removeUploadedFile(req);
     res.status(400).render('createEvent', { error: 'Please complete all event fields.' });
   }
 };

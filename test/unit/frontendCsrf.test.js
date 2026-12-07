@@ -41,8 +41,8 @@ test('every existing POST form includes hidden _csrf token', () => {
   assert.ok(formCount >= 11, `expected POST forms to be covered, found ${formCount}`);
 });
 
-test('multipart forms include _csrf and JavaScript submits with X-CSRF-Token before Multer', () => {
-  for (const file of ['views/createAcc.ejs', 'views/settings.ejs', 'views/createEvent.ejs']) {
+test('multipart event-picture upload includes _csrf and JavaScript submits with X-CSRF-Token before Multer', () => {
+  for (const file of ['views/createEvent.ejs']) {
     const source = read(file);
     const forms = source.match(/<form\b[^>]*enctype=["']multipart\/form-data["'][^>]*>[\s\S]*?<\/form>/gi) || [];
     assert.ok(forms.length >= 1, file);
