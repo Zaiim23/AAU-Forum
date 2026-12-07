@@ -165,7 +165,8 @@ exports.createUser = async (req, res) => {
           // Account remains unverified and OTP is not invalidated; safe generic response only.
           logSafeError('Registration OTP request failed', error);
           return res.status(202).render('createAcc', {
-            error: 'Registration initiated. If email delivery failed, request another verification code.',
+            error: null,
+            success: 'Registration initiated. If a verification code can be sent, check your email.',
             form
           });
         }
