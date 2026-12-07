@@ -2,6 +2,7 @@
 
 const { dbUser } = require('../models/noteModel');
 const { isMinimalSessionUser } = require('../services/sessionService');
+const { toPublicNotification, toPublicUser } = require('../services/publicDto');
 
 function formatDate(value) {
   const date = new Date(value);
@@ -69,7 +70,7 @@ async function exposeSessionUser(req, res, next) {
   }
 
   req.user = currentUser;
-  res.locals.currentUser = currentUser;
+  res.locals.currentUser = currentUser ? toPublicUser(currentUser) : null;
 
   const userId = currentUser?._id?.toString();
   const notificationCounts = req.app.get('notificationCounts');
@@ -77,7 +78,9 @@ async function exposeSessionUser(req, res, next) {
   res.locals.notificationCount = userId
     ? (notificationCounts.get(userId) ?? req.session?.notificationCount ?? 0)
     : 0;
-  res.locals.notifications = userId ? (notifications.get(userId) || []) : [];
+  res.locals.notifications = userId
+    ? (notifications.get(userId) || []).map(item => toPublicNotification(item)).filter(item => item !== null)
+    : [];
   res.locals.formatDate = formatDate;
   next();
 }
@@ -102,7 +105,7 @@ async function requireLogin(req, res, next) {
     if (!resolution.user) return rejectLogin(res, req);
 
     req.user = resolution.user;
-    res.locals.currentUser = resolution.user;
+    res.locals.currentUser = toPublicUser(resolution.user);
     return next();
   }
 

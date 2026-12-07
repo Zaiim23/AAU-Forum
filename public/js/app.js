@@ -59,14 +59,21 @@
 
     const fragment = document.createDocumentFragment();
     for (const item of items) {
-      const notification = item || {};
+      // Explicit client allowlist; sensitive fields are neither read nor rendered.
+      const source = item && typeof item === 'object' ? item : {};
+      const notification = {
+        id: source.id == null ? '' : String(source.id),
+        text: source.text == null ? '' : String(source.text),
+        createdAt: source.createdAt || null,
+        link: safeLocalUrl(source.link) || '#'
+      };
       const anchor = document.createElement('a');
       anchor.className = 'notification-item';
-      anchor.href = safeLocalUrl(notification.link) || '#';
-      anchor.dataset.notificationId = notification.id == null ? '' : String(notification.id);
+      anchor.href = notification.link;
+      anchor.dataset.notificationId = notification.id;
 
       const text = document.createElement('span');
-      text.textContent = notification.text == null ? '' : String(notification.text);
+      text.textContent = notification.text;
       const timestamp = document.createElement('small');
       timestamp.textContent = formatDate(notification.createdAt);
       anchor.append(text, timestamp);
@@ -80,10 +87,10 @@
 
   const appendMessage = payload => {
     const container = document.querySelector('#chatMessages');
-    if (!container || payload.conversationId !== container.dataset.conversationId) return;
-    const message = payload.message;
+    if (!container || !payload || payload.conversationId !== container.dataset.conversationId) return;
+    const message = payload.message && typeof payload.message === 'object' ? payload.message : {};
     const row = document.createElement('div');
-    row.className = `message ${String(message.sender._id) === container.dataset.userId ? 'sent' : 'received'}`;
+    row.className = `message ${String(message.sender?._id || '') === container.dataset.userId ? 'sent' : 'received'}`;
     row.innerHTML = `<div class="message-bubble"><span class="message-text"></span></div>`;
     row.querySelector('.message-text').textContent = message.text;
     container.appendChild(row);
@@ -99,7 +106,7 @@
     if (!comments) return;
 
     const comment = payload.comment || {};
-    const user = comment.user || {};
+    const user = comment.user && typeof comment.user === 'object' ? comment.user : {};
     const card = document.createElement('article');
     card.className = 'comment-card';
     card.dataset.commentId = comment._id == null ? '' : String(comment._id);
@@ -138,7 +145,15 @@
 
   socket?.on('notifications:init', payload => { renderNotifications(payload.notifications || []); updateBadge(payload.count); });
   socket?.on('notification:new', payload => {
-    const notification = payload || {};
+    const source = payload && typeof payload === 'object' ? payload : {};
+    // Same explicit allowlist as initial rendering; arbitrary nested data is dropped.
+    const notification = {
+      id: source.id == null ? '' : String(source.id),
+      text: source.text == null ? '' : String(source.text),
+      createdAt: source.createdAt || null,
+      link: safeLocalUrl(source.link) || '#',
+      count: Number.isSafeInteger(source.count) && source.count >= 0 ? source.count : null
+    };
     const current = list?.querySelectorAll('[data-notification-id]').length || 0;
     if (list) {
       const empty = list.querySelector('.notification-empty');
@@ -146,11 +161,11 @@
 
       const anchor = document.createElement('a');
       anchor.className = 'notification-item';
-      anchor.href = safeLocalUrl(notification.link) || '#';
-      anchor.dataset.notificationId = notification.id == null ? '' : String(notification.id);
+      anchor.href = notification.link;
+      anchor.dataset.notificationId = notification.id;
 
       const text = document.createElement('span');
-      text.textContent = notification.text == null ? '' : String(notification.text);
+      text.textContent = notification.text;
       const timestamp = document.createElement('small');
       timestamp.textContent = formatDate(notification.createdAt);
       anchor.append(text, timestamp);
@@ -162,7 +177,7 @@
   socket?.on('notification:count', payload => updateBadge(payload.count));
   socket?.on('message:new', payload => {
     appendMessage(payload);
-    if (payload.message.sender?._id && payload.message.sender._id !== document.body.dataset.userId) sound();
+    if (payload?.message?.sender?._id && payload.message.sender._id.toString() !== document.body.dataset.userId) sound();
   });
   socket?.on('comment:new', payload => {
     appendComment(payload);

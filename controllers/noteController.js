@@ -5,6 +5,16 @@ const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 const { safeLocalUrl } = require('../public/js/safeNavigation');
 const { removeUploadedFile } = require('../services/secureImageUpload');
 const { logSafeError } = require('../services/safeLogging');
+const {
+  toPublicComment,
+  toPublicConversation,
+  toPublicEvent,
+  toPublicMessage,
+  toPublicNotification,
+  toPublicPoll,
+  toPublicPost,
+  toPublicUser
+} = require('../services/publicDto');
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -15,7 +25,42 @@ function wantsJson(req) {
 }
 
 function sendResult(req, res, payload, redirect) {
-  if (wantsJson(req)) return res.json(payload);
+  const safePayload = {};
+  const source = payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const hasOwn = name => Object.prototype.hasOwnProperty.call(source, name);
+
+  if (hasOwn('ok') && typeof source.ok === 'boolean') safePayload.ok = source.ok;
+  if (hasOwn('postId')) {
+    let postId = null;
+    if (source.postId instanceof mongoose.Types.ObjectId) postId = source.postId.toString();
+    else if (
+      typeof source.postId === 'string' &&
+      source.postId.length === 24 &&
+      /^[a-f0-9]{24}$/i.test(source.postId) &&
+      mongoose.isObjectIdOrHexString(source.postId)
+    ) postId = source.postId.toLowerCase();
+    if (postId !== null) safePayload.postId = postId;
+  }
+  if (hasOwn('attending') && Number.isSafeInteger(source.attending) && source.attending >= 0) safePayload.attending = source.attending;
+  if (hasOwn('attendingSelf') && typeof source.attendingSelf === 'boolean') safePayload.attendingSelf = source.attendingSelf;
+  if (hasOwn('total') && Number.isSafeInteger(source.total) && source.total >= 0) safePayload.total = source.total;
+  if (hasOwn('error') && typeof source.error === 'string') safePayload.error = source.error;
+  if (hasOwn('comment')) safePayload.comment = toPublicComment(source.comment);
+  if (hasOwn('message')) safePayload.message = toPublicMessage(source.message);
+  if (hasOwn('user')) safePayload.user = toPublicUser(source.user);
+  if (hasOwn('sender')) safePayload.sender = toPublicUser(source.sender);
+  if (hasOwn('recipient')) safePayload.recipient = toPublicUser(source.recipient);
+  if (hasOwn('participants')) {
+    safePayload.participants = (Array.isArray(source.participants) ? source.participants : [])
+      .map(participant => toPublicUser(participant));
+  }
+  if (hasOwn('users')) {
+    safePayload.users = (Array.isArray(source.users) ? source.users : [])
+      .map(user => toPublicUser(user))
+      .filter(user => user !== null);
+  }
+
+  if (wantsJson(req)) return res.json(safePayload);
   return res.redirect(safeLocalUrl(redirect) || '/');
 }
 
@@ -25,11 +70,22 @@ function addNotification(req, io, userId, notification) {
   if (!userId || userId.toString() === req.user?._id?.toString()) return;
   const recipientId = userId.toString();
   const notifications = req.app.get('notifications');
-  const list = notifications.get(recipientId) || [];
-  const item = { id: new mongoose.Types.ObjectId().toString(), createdAt: new Date(), ...notification };
-  notifications.set(recipientId, [item, ...list].slice(0, 20));
-  req.app.get('notificationCounts').set(recipientId, notifications.get(recipientId).length);
-  io.to(`user:${recipientId}`).emit('notification:new', { ...item, count: notifications.get(recipientId).length });
+  const existing = (notifications.get(recipientId) || [])
+    .map(item => toPublicNotification(item))
+    .filter(item => item !== null);
+  const item = toPublicNotification({
+    id: new mongoose.Types.ObjectId().toString(),
+    createdAt: new Date(),
+    type: '',
+    text: '',
+    link: '#',
+    ...notification
+  });
+  if (!item) return;
+  const list = [item, ...existing].slice(0, 20);
+  notifications.set(recipientId, list);
+  req.app.get('notificationCounts').set(recipientId, list.length);
+  io.to(`user:${recipientId}`).emit('notification:new', toPublicNotification({ ...item, count: list.length }));
 }
 
 function emitCount(io, room, event, id, count) {
@@ -56,7 +112,7 @@ exports.showCreatePoll = (req, res) => res.render('createPoll', { error: null })
 
 exports.getHome = async (req, res) => {
   try {
-    res.render('index', { posts: await loadPosts() });
+    res.render('index', { posts: (await loadPosts()).map(post => toPublicPost(post)).filter(post => post !== null) });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load posts.' });
   }
@@ -64,7 +120,10 @@ exports.getHome = async (req, res) => {
 
 exports.getMyPosts = async (req, res) => {
   try {
-    const posts = (await loadPosts()).filter(post => post.userId?._id.toString() === req.user._id.toString());
+    const posts = (await loadPosts())
+      .filter(post => post.userId?._id.toString() === req.user._id.toString())
+      .map(post => toPublicPost(post))
+      .filter(post => post !== null);
     res.render('MyPosts', { posts });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load your posts.' });
@@ -75,7 +134,7 @@ exports.getSinglePost = async (req, res) => {
   try {
     const post = await tPost.findById(req.params.id).populate('userId').populate('comments.user');
     if (!post) return res.redirect('/');
-    res.render('post', { post });
+    res.render('post', { post: toPublicPost(post) });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load this post.' });
   }
@@ -83,7 +142,7 @@ exports.getSinglePost = async (req, res) => {
 
 exports.getEvents = async (req, res) => {
   try {
-    res.render('events', { events: await loadEvents() });
+    res.render('events', { events: (await loadEvents()).map(event => toPublicEvent(event)).filter(event => event !== null) });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load events.' });
   }
@@ -93,7 +152,7 @@ exports.getSingleEvent = async (req, res) => {
   try {
     const event = await Event.findById(req.params.id).populate('userId').populate('attending').populate('comments.user');
     if (!event) return res.redirect('/Events');
-    res.render('event', { event });
+    res.render('event', { event: toPublicEvent(event) });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load this event.' });
   }
@@ -103,10 +162,16 @@ exports.getPolls = async (req, res) => {
   try {
     const polls = await loadPolls();
     const now = new Date();
-    res.render('Polls', {
-      activePolls: polls.filter(poll => new Date(poll.dateFor) >= now),
-      previousPolls: polls.filter(poll => new Date(poll.dateFor) < now).sort((a, b) => new Date(a.dateFor) - new Date(b.dateFor))
-    });
+    const activePolls = polls
+      .filter(poll => new Date(poll.dateFor) >= now)
+      .map(poll => toPublicPoll(poll))
+      .filter(poll => poll !== null);
+    const previousPolls = polls
+      .filter(poll => new Date(poll.dateFor) < now)
+      .sort((a, b) => new Date(a.dateFor) - new Date(b.dateFor))
+      .map(poll => toPublicPoll(poll))
+      .filter(poll => poll !== null);
+    res.render('Polls', { activePolls, previousPolls });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load polls.' });
   }
@@ -207,7 +272,7 @@ exports.updateSettings = async (req, res) => {
     const user = await dbUser.findByIdAndUpdate(req.user._id, update, { new: true, runValidators: true });
     // Keep new minimal authenticated sessions minimal; req.user receives the freshly loaded profile.
     req.user = user;
-    res.locals.currentUser = user;
+    res.locals.currentUser = toPublicUser(user);
     res.render('settings', { error: null, success: 'Your settings have been updated.' });
   } catch (error) {
     res.status(500).render('settings', { error: 'Unable to update your settings.', success: null });
@@ -279,13 +344,19 @@ async function conversationData(userId, conversationId) {
   conversations.forEach(conversation => conversation.messages.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)));
   conversations.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   const conversation = conversationId ? await Conversation.findOne({ _id: conversationId, participants: userId }).populate('participants').populate('messages.sender') : null;
-  return { conversations, conversation };
+  return {
+    conversations: conversations.map(item => toPublicConversation(item)).filter(item => item !== null),
+    conversation: conversation ? toPublicConversation(conversation) : null
+  };
 }
 
 exports.messagesPage = async (req, res) => {
   try {
     const data = await conversationData(req.user._id);
-    res.render('Messages', { users: await dbUser.find().sort({ username: 1 }), ...data, error: null });
+    const users = (await dbUser.find().sort({ username: 1 }))
+      .map(user => toPublicUser(user))
+      .filter(user => user !== null);
+    res.render('Messages', { users, ...data, error: null });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load messages.' });
   }
@@ -295,7 +366,10 @@ exports.getMessages = async (req, res) => {
   try {
     const data = await conversationData(req.user._id, req.params.conversationId);
     if (!data.conversation) return res.redirect('/Messages');
-    res.render('Messages', { users: await dbUser.find().sort({ username: 1 }), ...data, error: null });
+    const users = (await dbUser.find().sort({ username: 1 }))
+      .map(user => toPublicUser(user))
+      .filter(user => user !== null);
+    res.render('Messages', { users, ...data, error: null });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load this conversation.' });
   }
@@ -310,10 +384,11 @@ exports.sendMessages = async (req, res) => {
     await conversation.save();
     const message = conversation.messages[conversation.messages.length - 1];
     const populated = await Conversation.findById(conversation._id).populate('messages.sender');
-    const liveMessage = populated.messages[populated.messages.length - 1];
+    const populatedMessages = populated?.messages || [];
+    const liveMessage = toPublicMessage(populatedMessages[populatedMessages.length - 1]);
     const io = req.app.get('io');
     io.to(`conversation:${conversation._id}`).emit('message:new', { conversationId: conversation._id.toString(), message: liveMessage });
-    const recipient = conversation.participants.find(id => id.toString() !== req.user._id.toString());
+    const recipient = conversation.participants.find(id => id?.toString() !== req.user._id.toString());
     addNotification(req, io, recipient, { type: 'message', text: `${req.user.username} sent you a message.`, link: `/Messages/${conversation._id}` });
     sendResult(req, res, { ok: true, message: liveMessage }, `/Messages/${conversation._id}`);
   } catch (error) {
@@ -332,7 +407,8 @@ exports.addComment = async (req, res) => {
     item.comments.push({ user: req.user._id, text });
     await item.save();
     const populated = await Model.findById(item._id).populate('comments.user');
-    const comment = populated.comments[populated.comments.length - 1];
+    const populatedComments = populated?.comments || [];
+    const comment = toPublicComment(populatedComments[populatedComments.length - 1]);
     const io = req.app.get('io');
     io.to(`${req.body.itemType}:${item._id}`).emit('comment:new', { itemId: item._id.toString(), comment });
     addNotification(req, io, item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: redirectTo });
@@ -377,7 +453,12 @@ exports.getProfile = async (req, res) => {
       Event.find({ userId: user._id }).sort({ dateFor: -1 }),
       Poll.find({ userId: user._id }).sort({ createdAt: -1 })
     ]);
-    res.render('profile', { profileUser: user, posts, events, polls });
+    res.render('profile', {
+      profileUser: toPublicUser(user),
+      posts: posts.map(post => toPublicPost(post)).filter(post => post !== null),
+      events: events.map(event => toPublicEvent(event)).filter(event => event !== null),
+      polls: polls.map(poll => toPublicPoll(poll)).filter(poll => poll !== null)
+    });
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to load this profile.' });
   }

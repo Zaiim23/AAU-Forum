@@ -8,7 +8,7 @@
         <div class="comment-body">
           <div class="comment-meta"><a href="<%= safeProfileHref(comment.user?._id) %>"><strong><%= comment.user?.username || 'Unknown user' %></strong></a><small><%= formatDate(comment.createdAt) %></small></div>
           <p><%= comment.text %></p>
-          <% if (currentUser && comment.user && comment.user._id.toString() === currentUser._id.toString()) { %>
+          <% if (currentUser && comment.user && comment.user._id?.toString() === currentUser._id?.toString()) { %>
             <form class="inline-form" action="/deleteComment" method="POST"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="itemType" value="<%= type %>"><input type="hidden" name="itemId" value="<%= item._id %>"><input type="hidden" name="commentId" value="<%= comment._id %>"><input type="hidden" name="redirectTo" value="<%= redirectTo %>"><button class="button button-quiet" type="submit">Delete</button></form>
           <% } %>
         </div>

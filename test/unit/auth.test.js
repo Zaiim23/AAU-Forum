@@ -10,6 +10,7 @@ const {
   requireLogin
 } = require('../../middleware/auth');
 const { dbUser } = require('../../models/noteModel');
+const { toPublicUser } = require('../../services/publicDto');
 const { createApp, createRequest, createResponse } = require('../helpers/http');
 
 test('formatDate formats a valid date in en-US without seconds', () => {
@@ -171,7 +172,12 @@ test('requireLogin accepts matching session version and verified email for minim
 
   assert.equal(nextCalls, 1);
   assert.equal(req.user, freshUser);
-  assert.equal(res.locals.currentUser, freshUser);
+  assert.notEqual(res.locals.currentUser, freshUser);
+  assert.deepEqual(res.locals.currentUser, toPublicUser(freshUser));
+  assert.equal(res.locals.currentUser.emailNormalized, undefined);
+  assert.equal(res.locals.currentUser.emailVerified, undefined);
+  assert.equal(res.locals.currentUser.sessionVersion, undefined);
+  assert.equal(res.locals.currentUser.profilePic, '/images/default.png');
   assert.equal(findById.mock.callCount(), 1);
 });
 
@@ -188,7 +194,8 @@ test('requireLogin exposes freshly loaded user, not session snapshot', async t =
 
   assert.notEqual(req.user, sessionSnapshot);
   assert.equal(req.user, freshUser);
-  assert.equal(res.locals.currentUser, freshUser);
+  assert.notEqual(res.locals.currentUser, freshUser);
+  assert.deepEqual(res.locals.currentUser, toPublicUser(freshUser));
   assert.equal(req.user.username, 'Fresh User');
 });
 
@@ -340,9 +347,17 @@ test('exposeSessionUser hydrates valid minimal sessions from fresh MongoDB user'
 
   assert.equal(findById.mock.callCount(), 1);
   assert.equal(req.user, freshUser);
-  assert.equal(res.locals.currentUser, freshUser);
+  assert.notEqual(res.locals.currentUser, freshUser);
+  assert.deepEqual(res.locals.currentUser, toPublicUser(freshUser));
   assert.equal(req.user.username, 'Fresh User');
+  // Full MongoDB data remains server-only; rendered data receives shared default + no arbitrary fields.
   assert.equal(req.user.profilePic, '/uploads/fresh.png');
+  assert.equal(res.locals.currentUser.profilePic, '/images/default.png');
+  assert.equal(res.locals.currentUser.arbitrary, undefined);
+  assert.equal(res.locals.currentUser.emailNormalized, undefined);
+  assert.equal(res.locals.currentUser.emailVerified, undefined);
+  assert.equal(res.locals.currentUser.emailVerifiedAt, undefined);
+  assert.equal(res.locals.currentUser.sessionVersion, undefined);
   assert.notEqual(req.user, sessionUser);
   assert.notEqual(res.locals.currentUser, sessionUser);
   // Raw minimal session is not exposed as current user.

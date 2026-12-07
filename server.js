@@ -15,6 +15,7 @@ const { createProductionEmailOtpDependencies } = require('./services/productionE
 const { trackSessionOperations } = require('./services/sessionOperationTracker');
 const { createGracefulShutdown, registerGracefulShutdown } = require('./services/gracefulShutdown');
 const { logSafeError } = require('./services/safeLogging');
+const { toPublicNotification } = require('./services/publicDto');
 const { socketIoAllowRequest } = require('./middleware/originSecurity');
 const {
   SESSION_COOKIE_NAME,
@@ -144,7 +145,9 @@ function registerSocketHandlers() {
   try { await socket.join(`user:${userId}`); }
   catch (error) { logSafeError('Socket.IO user room join failed', error); }
   socket.emit('notifications:init', {
-    notifications: app.get('notifications').get(userId) || [],
+    notifications: (app.get('notifications').get(userId) || [])
+      .map(item => toPublicNotification(item))
+      .filter(item => item !== null),
     count: app.get('notificationCounts').get(userId) || 0
   });
   socket.on('conversation:join', async id => {
@@ -292,8 +295,13 @@ async function updateNotificationCount(appInstance, ioInstance, userId, sessionO
   return scheduleNotificationOperation(key, async () => {
     const notifications = appInstance.get('notifications');
     const notificationCounts = appInstance.get('notificationCounts');
-    const currentList = notifications.get(key) || [];
-    const list = typeof transform === 'function' ? transform(currentList.slice()) : currentList.slice();
+    const currentList = (notifications.get(key) || [])
+      .map(item => toPublicNotification(item))
+      .filter(item => item !== null);
+    const transformedList = typeof transform === 'function' ? transform(currentList.slice()) : currentList.slice();
+    const list = (Array.isArray(transformedList) ? transformedList : [])
+      .map(item => toPublicNotification(item))
+      .filter(item => item !== null);
     const count = list.length;
 
     // Persist first; on failure leave both maps and session unchanged.

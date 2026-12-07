@@ -127,6 +127,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       if (id === './services/rateLimitService') {
         return require(path.join(repositoryRoot, 'services', 'rateLimitService'));
       }
+      if (id === './services/publicDto') {
+        return require(path.join(repositoryRoot, 'services', 'publicDto'));
+      }
       if (id === './services/productionEmailOtp') {
         return { createProductionEmailOtpDependencies() { return {}; } };
       }
@@ -473,10 +476,21 @@ test('unauthenticated sockets connect but receive no authenticated behavior', as
 // Socket.IO session adapter because express-session cookie setup is not reliable
 // on Engine.IO websocket requests. Production source registers io.engine.use(sessionMiddleware).
 
-test('authenticated sockets receive notifications:init with current notification data and count', async () => {
+test('authenticated sockets receive notifications:init with sanitized current notification data + count; private injected fields cannot leak', async () => {
   const testServer = await startSocketTestServer();
   try {
-    const notification = { id: 'notification-1', text: 'hello' };
+    const notification = {
+      id: 'notification-1',
+      type: 'comment',
+      text: 'hello',
+      link: '/post/0123456789abcdef01234567',
+      createdAt: new Date(0),
+      user: { _id: USER_ID, emailNormalized: 'private@example.com', sessionVersion: 4 },
+      sender: { _id: OTHER_USER_ID, profilePic: '/uploads/legacy.png' },
+      emailNormalized: 'private@example.com',
+      sessionVersion: 4,
+      secret: 'not-trusted'
+    };
     testServer.app.get('notifications').set(USER_ID, [notification]);
     testServer.app.get('notificationCounts').set(USER_ID, 1);
 
@@ -486,7 +500,13 @@ test('authenticated sockets receive notifications:init with current notification
     });
     const [payload] = await notificationsInit;
 
-    assert.deepEqual(payload, { notifications: [notification], count: 1 });
+    assert.deepEqual(payload, {
+      notifications: [{ id: 'notification-1', type: 'comment', text: 'hello', link: '/post/0123456789abcdef01234567', createdAt: new Date(0).toISOString() }],
+      count: 1
+    });
+    const serialized = JSON.stringify(payload);
+    for (const value of ['private@example.com', '/uploads/legacy.png', 'not-trusted']) assert.equal(serialized.includes(value), false);
+    for (const field of ['emailNormalized', 'sessionVersion', 'profilePic', 'user', 'sender', 'secret']) assert.equal(serialized.includes(`"${field}"`), false);
     const serverSocket = testServer.io.sockets.sockets.get(client.id);
     assert.ok(serverSocket.rooms.has(`user:${USER_ID}`));
   } finally {
@@ -752,17 +772,23 @@ test('notifications:clear emits notification:count and clears current user notif
   }
 });
 
-test('notifications:remove removes only the requested notification id for current user', async () => {
+test('notifications:remove removes only requested id + sanitizes remaining + other-user notifications + injected private fields', async () => {
   const testServer = await startSocketTestServer();
   try {
     const client = await testServer.connectAuthenticated(USER_ID);
-    testServer.app.get('notifications').set(USER_ID, [{ id: 'notification-1' }, { id: 'notification-2' }]);
+    const retained = { id: 'notification-2', type: 'message', text: 'Retained', link: '/Messages', createdAt: new Date(0) };
+    testServer.app.get('notifications').set(USER_ID, [
+      { id: 'notification-1', emailNormalized: 'private@example.com', sessionVersion: 1 },
+      { ...retained, user: { _id: OTHER_USER_ID, emailNormalized: 'private@example.com' }, profilePic: '/uploads/legacy.png', secret: 'not-trusted' }
+    ]);
+    testServer.app.get('notifications').set(OTHER_USER_ID, [{ id: 'notification-1', secret: 'other-user-private' }]);
     testServer.app.get('notificationCounts').set(USER_ID, 2);
 
     const count = once(client, 'notification:count');
     client.emit('notifications:remove', 'notification-1');
     assert.deepEqual(await count, [{ count: 1 }]);
-    assert.deepEqual(testServer.app.get('notifications').get(USER_ID), [{ id: 'notification-2' }]);
+    assert.deepEqual(testServer.app.get('notifications').get(USER_ID), [retained]);
+    assert.deepEqual(testServer.app.get('notifications').get(OTHER_USER_ID), [{ id: 'notification-1', secret: 'other-user-private' }]);
     assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 1);
   } finally {
     await testServer.close();
