@@ -5,6 +5,8 @@ const session = require('express-session');
 const { Server } = require('socket.io');
 const connectDatabase = require('./config/database');
 const { Conversation, dbUser } = require('./models/noteModel');
+const { tPost, Event, Poll } = require('./models/noteModel');
+const { isValidObjectId } = require('./services/socketIoService');
 const { createApp } = require('./appFactory');
 const {
   SESSION_COOKIE_NAME,
@@ -55,11 +57,15 @@ async function authenticateSocket(socket) {
   }
 }
 
+const protectedEventQueues = new WeakMap();
+const notificationQueues = new Map();
+
 io.on('connection', async socket => {
   const user = await authenticateSocket(socket);
   if (!user) return;
 
   const userId = user._id.toString();
+  socket.data.userId = userId;
   socket.join(`user:${userId}`);
   socket.emit('notifications:init', {
     notifications: app.get('notifications').get(userId) || [],
@@ -73,28 +79,260 @@ io.on('connection', async socket => {
       // Do not expose database errors or internal details to socket clients.
     }
   });
-  socket.on('post:join', id => socket.join(`post:${id}`));
-  socket.on('event:join', id => socket.join(`event:${id}`));
-  socket.on('poll:join', id => socket.join(`poll:${id}`));
-  socket.on('notifications:clear', () => clearNotifications(app, io, userId, socket.request.session));
-  socket.on('notifications:remove', notificationId => {
-    const list = app.get('notifications').get(userId) || [];
-    app.get('notifications').set(userId, list.filter(item => item.id !== notificationId));
-    updateNotificationCount(app, io, userId, socket.request.session);
-  });
+  // Room authorization matches the existing application access policy:
+  // any authenticated, session-revalidated socket may join a room for a
+  // resource that exists. Ownership is not required to view a post, event, or
+  // poll, or to receive comment/attendance/vote updates for it. The incoming
+  // id is validated strictly before querying MongoDB.
+  socket.on('post:join', id => scheduleProtectedEvent(socket, async () => {
+    if (!await requireRevalidatedAuthentication(socket)) return;
+    if (!isValidObjectId(id)) return;
+
+    try {
+      const post = await tPost.findById(id);
+      if (!post) return;
+    } catch {
+      // Do not expose database errors or internal details to socket clients.
+      return;
+    }
+    await socket.join(`post:${id.toString()}`);
+  }));
+  socket.on('event:join', id => scheduleProtectedEvent(socket, async () => {
+    if (!await requireRevalidatedAuthentication(socket)) return;
+    if (!isValidObjectId(id)) return;
+
+    try {
+      const event = await Event.findById(id);
+      if (!event) return;
+    } catch {
+      // Do not expose database errors or internal details to socket clients.
+      return;
+    }
+    await socket.join(`event:${id.toString()}`);
+  }));
+  socket.on('poll:join', id => scheduleProtectedEvent(socket, async () => {
+    if (!await requireRevalidatedAuthentication(socket)) return;
+    if (!isValidObjectId(id)) return;
+
+    try {
+      const poll = await Poll.findById(id);
+      if (!poll) return;
+    } catch {
+      // Do not expose database errors or internal details to socket clients.
+      return;
+    }
+    await socket.join(`poll:${id.toString()}`);
+  }));
+  socket.on('notifications:clear', () => scheduleProtectedEvent(socket, async () => {
+    if (!await requireRevalidatedAuthentication(socket)) return;
+    await clearNotifications(app, io, socket.data.userId, socket.request.session);
+  }));
+  socket.on('notifications:remove', notificationId => scheduleProtectedEvent(socket, async () => {
+    if (!await requireRevalidatedAuthentication(socket)) return;
+
+    await updateNotificationCount(
+      app,
+      io,
+      socket.data.userId,
+      socket.request.session,
+      list => list.filter(item => item.id !== notificationId)
+    );
+  }));
 });
 
-function updateNotificationCount(appInstance, ioInstance, userId, sessionObject) {
-  const list = appInstance.get('notifications').get(userId) || [];
-  appInstance.get('notificationCounts').set(userId, list.length);
-  sessionObject.notificationCount = list.length;
-  sessionObject.save(() => {});
-  ioInstance.to(`user:${userId}`).emit('notification:count', { count: list.length });
+// Serialize protected events per socket so async revalidation, session reloads,
+// room joins, and persistence cannot interleave on a single socket.
+function scheduleProtectedEvent(socket, handler) {
+  const previous = protectedEventQueues.get(socket) || Promise.resolve();
+  const result = previous.then(() => handler()).catch(() => {});
+  protectedEventQueues.set(socket, result);
+  result.then(() => {
+    if (protectedEventQueues.get(socket) === result) protectedEventQueues.delete(socket);
+  });
+  return result;
 }
 
-function clearNotifications(appInstance, ioInstance, userId, sessionObject) {
-  appInstance.get('notifications').set(userId, []);
-  updateNotificationCount(appInstance, ioInstance, userId, sessionObject);
+// Serialize notification operations per user across all sockets, because
+// per-socket serialization alone cannot prevent concurrent mutations from
+// multiple sockets belonging to the same user.
+function scheduleNotificationOperation(userId, task) {
+  const key = userId.toString();
+  const previous = notificationQueues.get(key) || Promise.resolve();
+  const result = previous.then(() => task()).catch(() => false);
+  const tail = result.then(() => undefined, () => undefined);
+  notificationQueues.set(key, tail);
+  tail.then(() => {
+    if (notificationQueues.get(key) === tail) notificationQueues.delete(key);
+  });
+  return result;
+}
+
+function saveSession(sessionObject) {
+  return new Promise((resolve, reject) => {
+    if (!sessionObject || typeof sessionObject.save !== 'function') {
+      reject(new Error('Session is not persistable.'));
+      return;
+    }
+    let settled = false;
+    try {
+      sessionObject.save(error => {
+        if (settled) return;
+        settled = true;
+        if (error) reject(error);
+        else resolve();
+      });
+    } catch (error) {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    }
+  });
+}
+
+// Persist the proposed notification count first; restore the session property
+// on failure. Callers must not mutate shared maps before this succeeds.
+async function persistSessionNotificationCount(sessionObject, count) {
+  const previousCount = sessionObject.notificationCount;
+  sessionObject.notificationCount = count;
+  try {
+    await saveSession(sessionObject);
+  } catch (error) {
+    sessionObject.notificationCount = previousCount;
+    throw error;
+  }
+}
+
+async function updateNotificationCount(appInstance, ioInstance, userId, sessionObject, transform) {
+  const key = userId.toString();
+  return scheduleNotificationOperation(key, async () => {
+    const notifications = appInstance.get('notifications');
+    const notificationCounts = appInstance.get('notificationCounts');
+    const currentList = notifications.get(key) || [];
+    const list = typeof transform === 'function' ? transform(currentList.slice()) : currentList.slice();
+    const count = list.length;
+
+    // Persist first; on failure leave both maps and session unchanged.
+    try {
+      await persistSessionNotificationCount(sessionObject, count);
+    } catch {
+      // Do not emit a successful update when persistence fails. No internal
+      // error details are exposed to clients.
+      return false;
+    }
+
+    // Only commit in-memory state after a successful save.
+    notifications.set(key, list);
+    notificationCounts.set(key, count);
+    ioInstance.to(`user:${key}`).emit('notification:count', { count });
+    return true;
+  });
+}
+
+async function clearNotifications(appInstance, ioInstance, userId, sessionObject) {
+  return updateNotificationCount(appInstance, ioInstance, userId, sessionObject, () => []);
+}
+
+function recreateSessionFromStore(req, store, session) {
+  // express-session v1.19.0 Store.createSession(req, sess) recreates a
+  // Session, converts cookie data, assigns req.session, and returns it.
+  if (typeof store.createSession === 'function') {
+    return store.createSession(req, session);
+  }
+
+  // Custom stores without createSession: accept only the retrieved object.
+  // Persistence remains safe because saveSession validates session.save.
+  req.session = session;
+  return session;
+}
+
+function reloadSession(socket) {
+  const req = socket.request;
+  const store = req?.sessionStore;
+  const sessionID = req?.sessionID;
+
+  // Fail closed: no session store or no valid session id => no session.
+  if (!req || !store || typeof store.get !== 'function') return Promise.resolve(null);
+  if (typeof sessionID !== 'string' || sessionID.length === 0) return Promise.resolve(null);
+
+  return new Promise(resolve => {
+    let called = false;
+    try {
+      store.get(sessionID, (error, session) => {
+        if (called) return;
+        called = true;
+
+        // Any store error rejects; never fall back to req.session.
+        if (error) {
+          resolve(null);
+          return;
+        }
+
+        // Only accept a session successfully retrieved from the store.
+        if (session === null || session === undefined || typeof session !== 'object') {
+          resolve(null);
+          return;
+        }
+
+        try {
+          // Capture the original stale handshake session. Never accept it as
+          // the result, even if req.session remains truthy.
+          const originalSession = req.session;
+          const recreated = recreateSessionFromStore(req, store, session);
+
+          let freshSession = null;
+          if (recreated && recreated !== originalSession) {
+            // Prefer a session explicitly returned by store.createSession().
+            freshSession = recreated;
+          } else if (req.session && req.session !== originalSession) {
+            // Some custom stores replace req.session but return nothing.
+            // Only accept req.session if recreation actually replaced it.
+            freshSession = req.session;
+          }
+
+          if (!freshSession || freshSession === originalSession) {
+            // Fail closed if no verified fresh session can be established.
+            resolve(null);
+            return;
+          }
+
+          // Ensure subsequent operations (including notification persistence)
+          // use the freshly retrieved session, not the stale handshake snapshot.
+          req.session = freshSession;
+          resolve(freshSession);
+        } catch {
+          // Recreating a malformed session fails closed.
+          resolve(null);
+        }
+      });
+    } catch {
+      if (called) return;
+      called = true;
+      // Thrown store retrieval error rejects; never fall back to req.session.
+      resolve(null);
+    }
+  });
+}
+
+async function requireRevalidatedAuthentication(socket) {
+  try {
+    const session = await reloadSession(socket);
+    const sessionUser = session?.user;
+    if (!sessionUser) return false;
+    if (!isMinimalSessionUser(sessionUser)) return false;
+
+    const userId = sessionUser._id.toString();
+    const user = await dbUser.findById(userId);
+    if (!user) return false;
+    if (user.emailVerified !== true) return false;
+    if (!Number.isSafeInteger(user.sessionVersion) || user.sessionVersion < 0) return false;
+    if (user.sessionVersion !== sessionUser.sessionVersion) return false;
+
+    socket.data.userId = user._id.toString();
+    return true;
+  } catch {
+    // Do not expose database errors or internal details to socket clients.
+    return false;
+  }
 }
 
 async function start() {

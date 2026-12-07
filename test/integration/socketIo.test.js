@@ -24,6 +24,9 @@ const ioClient = require(socketIoClientPath);
 const USER_ID = '0123456789abcdef01234567';
 const OTHER_USER_ID = '0123456789abcdef01234568';
 const CONVERSATION_ID = 'conversation-1';
+const POST_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const EVENT_ID = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+const POLL_ID = 'cccccccccccccccccccccccc';
 
 function noop() {}
 
@@ -43,6 +46,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
   let userLookupCompletions = 0;
   const conversationCalls = [];
   const conversationCallWaiters = [];
+  let postFinder = null;
+  let eventFinder = null;
+  let pollFinder = null;
   const Conversation = {
     async findOne(query) {
       conversationCalls.push(query);
@@ -55,6 +61,25 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
           else conversationCallWaiters.push(waiter);
         }
       }
+    }
+  };
+
+  const tPost = {
+    async findById(id) {
+      if (postFinder) return postFinder(id);
+      return { _id: id, userId: USER_ID };
+    }
+  };
+  const Event = {
+    async findById(id) {
+      if (eventFinder) return eventFinder(id);
+      return { _id: id, userId: USER_ID };
+    }
+  };
+  const Poll = {
+    async findById(id) {
+      if (pollFinder) return pollFinder(id);
+      return { _id: id, userId: USER_ID };
     }
   };
 
@@ -81,7 +106,10 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
               notifyUserLookupWaiters(userLookupCompletions, userLookupCalls, userLookupWaiters);
             }
           }
-        }
+        },
+        tPost,
+        Event,
+        Poll
       };
       if (id === './appFactory') {
         return {
@@ -92,6 +120,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
             return app;
           }
         };
+      }
+      if (id === './services/socketIoService') {
+        return require(path.join(repositoryRoot, 'services', 'socketIoService'));
       }
       return require(id);
     },
@@ -120,6 +151,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       });
     },
     setUserFinder(finder) { userFinder = finder; },
+    setPostFinder(finder) { postFinder = finder; },
+    setEventFinder(finder) { eventFinder = finder; },
+    setPollFinder(finder) { pollFinder = finder; },
     waitForConversationCall(count = 1) {
       return new Promise(resolve => {
         if (conversationCalls.length >= count) {
@@ -152,7 +186,7 @@ async function closeServer(server) {
 }
 
 async function startSocketTestServer(conversationFinder, dbUserFinder) {
-  const { app, server, io, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, waitForConversationCall } = createSocketTestServer(conversationFinder, dbUserFinder);
+  const { app, server, io, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, setPostFinder, setEventFinder, setPollFinder, waitForConversationCall } = createSocketTestServer(conversationFinder, dbUserFinder);
   const clients = new Set();
   let testUserId = null;
 
@@ -161,6 +195,10 @@ async function startSocketTestServer(conversationFinder, dbUserFinder) {
       req.session.user = { _id: testUserId, sessionVersion: 0 };
       req.session.notificationCount = req.session.notificationCount || 0;
       if (typeof req.session.save !== 'function') req.session.save = callback => callback && callback();
+      // Persist to the session store under the current req.sessionID so
+      // fail-closed session-store reload has a matching session.
+      req.session.save(error => next(error ? error : undefined));
+      return;
     }
     next();
   });
@@ -215,6 +253,70 @@ async function startSocketTestServer(conversationFinder, dbUserFinder) {
     return client;
   }
 
+  async function connectWithCookie(userId = USER_ID, extraOptions = {}, onClient = null) {
+    const cookie = await setSession(userId);
+    testUserId = userId;
+
+    // Declare the client before registering listeners; create it paused so
+    // listeners are registered before the connection is initiated.
+    const client = connect({ ...extraOptions, extraHeaders: { Cookie: cookie }, autoConnect: false });
+
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let timeout = null;
+
+      const cleanup = () => {
+        if (timeout !== null) clearTimeout(timeout);
+        client.off('connect', onConnect);
+        client.off('connect_error', onConnectError);
+      };
+
+      const onConnect = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ client, cookie });
+      };
+
+      const onConnectError = error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        clients.delete(client);
+        try { client.close(); } catch { /* ignore close errors */ }
+        reject(error);
+      };
+
+      // Register listeners before initiating/awaiting the connection.
+      client.once('connect', onConnect);
+      client.once('connect_error', onConnectError);
+
+      // Single 15-second timeout that rejects the same Promise.
+      timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        clients.delete(client);
+        try { client.close(); } catch { /* ignore close errors */ }
+        reject(new Error('Socket.IO connection timed out after 15000ms'));
+      }, 15000);
+
+      // Allow callers to register additional listeners before connecting.
+      try {
+        onClient?.(client);
+      } catch (error) {
+        onConnectError(error);
+        return;
+      }
+
+      try {
+        client.connect();
+      } catch (error) {
+        onConnectError(error);
+      }
+    });
+  }
+
   async function close() {
     for (const client of [...clients]) {
       client.close();
@@ -224,7 +326,7 @@ async function startSocketTestServer(conversationFinder, dbUserFinder) {
     await closeServer(server);
   }
 
-  return { app, server, io, url, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, waitForConversationCall, setSession, connect, connectAuthenticated, close };
+  return { app, server, io, url, conversationCalls, userLookupCalls, waitForUserLookup, setUserFinder, setPostFinder, setEventFinder, setPollFinder, waitForConversationCall, setSession, connect, connectAuthenticated, connectWithCookie, close };
 }
 
 async function settleImmediate() {
@@ -371,23 +473,165 @@ test('conversation:join catches model errors and does not join the room', async 
   }
 });
 
-test('existing post, event and poll room joining works for authenticated sockets', async () => {
+test('connectWithCookie returns { client, cookie }, registers listeners before connecting, and cleans up on success', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const { client, cookie } = await testServer.connectWithCookie(USER_ID);
+    assert.ok(cookie.length > 0);
+    assert.equal(client.connected, true);
+    // Connection listeners added by the helper are removed on success.
+    assert.equal(client.listeners('connect').length, 0);
+    assert.equal(client.listeners('connect_error').length, 0);
+    client.close();
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('connectWithCookie rejects on connect_error and cleans up listeners and failed client', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    await assert.rejects(
+      () => testServer.connectWithCookie(USER_ID, { transports: [] }),
+      error => Boolean(error)
+    );
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('connectWithCookie rejects original onClient error and cleans up listeners, timeout, and failed client', async () => {
+  let testServer = await startSocketTestServer();
+  try {
+    const thrown = new Error('onClient failed');
+    let observedClient = null;
+    let closeCalls = 0;
+    let connectCalls = 0;
+
+    await assert.rejects(
+      () => testServer.connectWithCookie(USER_ID, {}, client => {
+        observedClient = client;
+
+        const originalClose = client.close;
+        client.close = function (...args) {
+          closeCalls += 1;
+          return originalClose.apply(this, args);
+        };
+        const originalConnect = client.connect;
+        client.connect = function (...args) {
+          connectCalls += 1;
+          return originalConnect.apply(this, args);
+        };
+
+        throw thrown;
+      }),
+      error => error === thrown
+    );
+
+    assert.ok(observedClient);
+    assert.equal(closeCalls, 1); // failed client was closed
+    assert.equal(connectCalls, 0); // connection was not initiated
+    assert.equal(observedClient.connected, false);
+    assert.equal(observedClient.listeners('connect').length, 0);
+    assert.equal(observedClient.listeners('connect_error').length, 0);
+
+    // No duplicate close occurs during tracked-client cleanup, proving removal.
+    await testServer.close();
+    assert.equal(closeCalls, 1);
+    testServer = null;
+  } finally {
+    if (testServer) await testServer.close();
+  }
+});
+
+test('post, event and poll room joining is permitted for authenticated sockets when the resource exists', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    // Non-owner authenticated user; ownership is not required to view/join.
+    testServer.setPostFinder(async id => ({ _id: id, userId: OTHER_USER_ID }));
+    testServer.setEventFinder(async id => ({ _id: id, userId: OTHER_USER_ID }));
+    testServer.setPollFinder(async id => ({ _id: id, userId: OTHER_USER_ID }));
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+
+    const postJoined = waitForRoom(serverSocket, `post:${POST_ID}`);
+    const eventJoined = waitForRoom(serverSocket, `event:${EVENT_ID}`);
+    const pollJoined = waitForRoom(serverSocket, `poll:${POLL_ID}`);
+    client.emit('post:join', POST_ID);
+    client.emit('event:join', EVENT_ID);
+    client.emit('poll:join', POLL_ID);
+    await Promise.all([postJoined, eventJoined, pollJoined]);
+
+    assert.equal(serverSocket.rooms.has(`post:${POST_ID}`), true);
+    assert.equal(serverSocket.rooms.has(`event:${EVENT_ID}`), true);
+    assert.equal(serverSocket.rooms.has(`poll:${POLL_ID}`), true);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('post, event and poll room joining rejects malformed ids', async () => {
   const testServer = await startSocketTestServer();
   try {
     const client = await testServer.connectAuthenticated(USER_ID);
     const serverSocket = testServer.io.sockets.sockets.get(client.id);
 
-    const postJoined = waitForRoom(serverSocket, 'post:post-1');
-    const eventJoined = waitForRoom(serverSocket, 'event:event-1');
-    const pollJoined = waitForRoom(serverSocket, 'poll:poll-1');
     client.emit('post:join', 'post-1');
-    client.emit('event:join', 'event-1');
-    client.emit('poll:join', 'poll-1');
-    await Promise.all([postJoined, eventJoined, pollJoined]);
+    client.emit('event:join', 'not-a-24-hex-id');
+    client.emit('poll:join', '');
+    await settleImmediate();
+    await settleImmediate();
 
-    assert.equal(serverSocket.rooms.has('post:post-1'), true);
-    assert.equal(serverSocket.rooms.has('event:event-1'), true);
-    assert.equal(serverSocket.rooms.has('poll:poll-1'), true);
+    assert.equal(serverSocket.rooms.has('post:post-1'), false);
+    assert.equal(serverSocket.rooms.has('event:not-a-24-hex-id'), false);
+    assert.equal(serverSocket.rooms.has('poll:'), false);
+    assert.equal([...serverSocket.rooms].some(r => r.startsWith('post:') || r.startsWith('event:') || r.startsWith('poll:')), false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('post, event and poll room joining rejects nonexistent resources', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.setPostFinder(async () => null);
+    testServer.setEventFinder(async () => null);
+    testServer.setPollFinder(async () => null);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+
+    client.emit('post:join', POST_ID);
+    client.emit('event:join', EVENT_ID);
+    client.emit('poll:join', POLL_ID);
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(serverSocket.rooms.has(`post:${POST_ID}`), false);
+    assert.equal(serverSocket.rooms.has(`event:${EVENT_ID}`), false);
+    assert.equal(serverSocket.rooms.has(`poll:${POLL_ID}`), false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('post, event and poll room joining rejects unauthenticated sockets with valid ids', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const client = testServer.connect();
+    await once(client, 'connect');
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+
+    client.emit('post:join', POST_ID);
+    client.emit('event:join', EVENT_ID);
+    client.emit('poll:join', POLL_ID);
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(serverSocket.rooms.has(`post:${POST_ID}`), false);
+    assert.equal(serverSocket.rooms.has(`event:${EVENT_ID}`), false);
+    assert.equal(serverSocket.rooms.has(`poll:${POLL_ID}`), false);
   } finally {
     await testServer.close();
   }
@@ -441,6 +685,374 @@ test('notifications:remove removes only the requested notification id for curren
     assert.deepEqual(await count, [{ count: 1 }]);
     assert.deepEqual(testServer.app.get('notifications').get(USER_ID), [{ id: 'notification-2' }]);
     assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 1);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('notifications:clear does not change in-memory state or emit success when session save fails', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const original = [{ id: 'notification-1' }, { id: 'notification-2' }];
+    testServer.app.get('notifications').set(USER_ID, original.slice());
+    testServer.app.get('notificationCounts').set(USER_ID, 2);
+
+    const session = serverSocket.request.session;
+    const originalNotificationCount = session.notificationCount;
+    const originalSave = session.save;
+    session.save = callback => callback(new Error('save failed'));
+
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+    assert.deepEqual(testServer.app.get('notifications').get(USER_ID), original);
+    assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 2);
+    assert.equal(session.notificationCount, originalNotificationCount);
+
+    session.save = originalSave;
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('notifications:remove does not change in-memory state or emit success when session save fails', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const original = [{ id: 'notification-1' }, { id: 'notification-2' }];
+    testServer.app.get('notifications').set(USER_ID, original.slice());
+    testServer.app.get('notificationCounts').set(USER_ID, 2);
+
+    const session = serverSocket.request.session;
+    const originalNotificationCount = session.notificationCount;
+    const originalSave = session.save;
+    session.save = callback => callback(new Error('save failed'));
+
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:remove', 'notification-1');
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+    assert.deepEqual(testServer.app.get('notifications').get(USER_ID), original);
+    assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 2);
+    assert.equal(session.notificationCount, originalNotificationCount);
+
+    session.save = originalSave;
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when store returns null: stale req.session cannot authenticate', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const sessionStore = new session.Store();
+    sessionStore.get = (sessionID, callback) => callback(null, null);
+    sessionStore.set = (sessionID, session, callback) => callback && callback();
+    installFakeSessionStore(testServer, sessionStore);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const originalNotificationCount = serverSocket.request.session.notificationCount;
+
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+    assert.equal(serverSocket.request.session.notificationCount, originalNotificationCount);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when store returns undefined', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const sessionStore = new session.Store();
+    sessionStore.get = (sessionID, callback) => callback(null, undefined);
+    sessionStore.set = (sessionID, session, callback) => callback && callback();
+    installFakeSessionStore(testServer, sessionStore);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when store reports an error', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const sessionStore = new session.Store();
+    sessionStore.get = (sessionID, callback) => callback(new Error('store unavailable'));
+    sessionStore.set = (sessionID, session, callback) => callback && callback();
+    installFakeSessionStore(testServer, sessionStore);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const originalNotificationCount = serverSocket.request.session.notificationCount;
+
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+    assert.equal(serverSocket.request.session.notificationCount, originalNotificationCount);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when store.get throws', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const sessionStore = new session.Store();
+    sessionStore.get = () => { throw new Error('store get threw'); };
+    sessionStore.set = (sessionID, session, callback) => callback && callback();
+    installFakeSessionStore(testServer, sessionStore);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+    const originalNotificationCount = serverSocket.request.session.notificationCount;
+
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+    assert.equal(serverSocket.request.session.notificationCount, originalNotificationCount);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when session store is missing', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.io.engine.use((req, res, next) => {
+      req.sessionStore = null;
+      next();
+    });
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('session-store reload fails closed when session ID is missing', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    testServer.io.engine.use((req, res, next) => {
+      req.sessionID = null;
+      next();
+    });
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    let countReceived = false;
+    client.on('notification:count', () => { countReceived = true; });
+    client.emit('notifications:clear');
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.equal(countReceived, false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('successful revalidation replaces stale session with fresh store session for notification persistence', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const savedSessions = [];
+    const sessionStore = new session.Store();
+    const freshSession = {
+      user: { _id: USER_ID, sessionVersion: 0 },
+      notificationCount: 999,
+      cookie: { expires: null, originalMaxAge: null, httpOnly: true, path: '/', secure: false, sameSite: 'lax' }
+    };
+    sessionStore.get = (sessionID, callback) => callback(null, JSON.parse(JSON.stringify(freshSession)));
+    sessionStore.set = (sessionID, session, callback) => {
+      savedSessions.push({
+        sessionID,
+        notificationCount: session.notificationCount,
+        user: session.user
+      });
+      callback && callback();
+    };
+    installFakeSessionStore(testServer, sessionStore, 'fresh-session-id');
+
+    testServer.app.get('notifications').set(USER_ID, [{ id: 'notification-1' }]);
+    testServer.app.get('notificationCounts').set(USER_ID, 1);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+
+    const count = once(client, 'notification:count');
+    client.emit('notifications:clear');
+    assert.deepEqual(await count, [{ count: 0 }]);
+
+    // Persistence uses a Session recreated from fresh store data, not stale snapshot.
+    const persisted = savedSessions.filter(s => s.sessionID === 'fresh-session-id' && s.notificationCount === 0);
+    assert.ok(persisted.length > 0);
+    assert.ok(persisted.some(s => s.user && s.user._id === USER_ID && s.user.sessionVersion === 0));
+
+    // The session object on the request was replaced by the fresh store session.
+    assert.equal(serverSocket.request.session.notificationCount, 0);
+    assert.equal(testServer.app.get('notifications').get(USER_ID).length, 0);
+    assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 0);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('reloadSession accepts a session returned by custom createSession without req.session assignment', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    let originalSession = null;
+    let staleSaveCalled = false;
+    let freshSaveCalled = false;
+    let savedOn = null;
+    let savedNotificationCount = null;
+
+    const freshSession = {
+      id: 'fresh-session-id',
+      user: { _id: USER_ID, sessionVersion: 0 },
+      notificationCount: 999,
+      cookie: { secure: false },
+      save(callback) {
+        freshSaveCalled = true;
+        savedOn = this;
+        savedNotificationCount = this.notificationCount;
+        if (callback) callback();
+      },
+      touch() {}
+    };
+
+    const sessionStore = new session.Store();
+    sessionStore.get = (sessionID, callback) => callback(null, {
+      user: { _id: USER_ID, sessionVersion: 0 },
+      notificationCount: 999,
+      cookie: { expires: null, originalMaxAge: null, httpOnly: true, path: '/', secure: false, sameSite: 'lax' }
+    });
+    sessionStore.set = (sessionID, session, callback) => callback && callback();
+    // Custom createSession returns a fresh session but intentionally does not
+    // assign req.session. reloadSession must still prefer this returned session.
+    sessionStore.createSession = () => freshSession;
+
+    testServer.io.engine.use((req, res, next) => {
+      req.sessionStore = sessionStore;
+      req.sessionID = 'fresh-session-id';
+      if (req.session) {
+        originalSession = req.session;
+        req.session.user = { _id: USER_ID, sessionVersion: 0 };
+        req.session.notificationCount = 12345;
+        req.session.save = callback => {
+          staleSaveCalled = true;
+          if (callback) callback();
+        };
+      }
+      next();
+    });
+
+    testServer.app.get('notifications').set(USER_ID, [{ id: 'notification-1' }]);
+    testServer.app.get('notificationCounts').set(USER_ID, 1);
+
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const serverSocket = testServer.io.sockets.sockets.get(client.id);
+
+    const count = once(client, 'notification:count');
+    client.emit('notifications:clear');
+    assert.deepEqual(await count, [{ count: 0 }]);
+
+    assert.ok(originalSession);
+    assert.ok(freshSaveCalled);
+    assert.equal(staleSaveCalled, false);
+    assert.equal(savedOn, freshSession); // notification persistence used returned fresh session
+    assert.equal(savedNotificationCount, 0);
+    assert.equal(serverSocket.request.session, freshSession);
+    assert.equal(serverSocket.request.session.notificationCount, 0);
+    assert.notEqual(serverSocket.request.session, originalSession);
+  } finally {
+    await testServer.close();
+  }
+});
+
+function installFakeSessionStore(testServer, sessionStore, sessionID = 'test-session-id') {
+  testServer.io.engine.use((req, res, next) => {
+    req.sessionStore = sessionStore;
+    req.sessionID = sessionID;
+    // Valid-looking stale handshake session. Fail-closed reload must ignore it.
+    // Keep the express-session Session object so cookie/touch/save remain valid.
+    if (req.session) {
+      req.session.user = { _id: USER_ID, sessionVersion: 0 };
+      req.session.notificationCount = 12345;
+    } else {
+      req.session = {
+        id: sessionID,
+        user: { _id: USER_ID, sessionVersion: 0 },
+        notificationCount: 12345,
+        cookie: { secure: false },
+        save: callback => callback && callback(),
+        touch() {}
+      };
+    }
+    next();
+  });
+}
+
+test('concurrent notification operations from multiple sockets for the same user are serialized', async () => {
+  const testServer = await startSocketTestServer();
+  try {
+    const clientA = await testServer.connectAuthenticated(USER_ID);
+    const clientB = await testServer.connectAuthenticated(USER_ID);
+    testServer.app.get('notifications').set(USER_ID, [{ id: 'notification-1' }, { id: 'notification-2' }]);
+    testServer.app.get('notificationCounts').set(USER_ID, 2);
+
+    const doneA = once(clientA, 'notification:count');
+    const doneB = once(clientB, 'notification:count');
+    clientA.emit('notifications:remove', 'notification-1');
+    clientB.emit('notifications:remove', 'notification-2');
+    await Promise.all([doneA, doneB]);
+    await settleImmediate();
+    await settleImmediate();
+
+    assert.deepEqual(testServer.app.get('notifications').get(USER_ID), []);
+    assert.equal(testServer.app.get('notificationCounts').get(USER_ID), 0);
   } finally {
     await testServer.close();
   }
