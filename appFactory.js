@@ -3,6 +3,7 @@ const express = require('express');
 const noteRoutes = require('./routes/noteRoutes');
 const { exposeSessionUser } = require('./middleware/auth');
 const { csrfProtection } = require('./middleware/csrf');
+const { httpSecurity } = require('./middleware/httpSecurity');
 const { establishAuthenticatedSession } = require('./services/sessionService');
 const { dbUser } = require('./models/noteModel');
 const { safeLocalUrl, safeImageUrl, safeProfileHref } = require('./public/js/safeNavigation');
@@ -22,6 +23,9 @@ function createApp({
   }
 
   const app = express();
+
+  // Browser-facing responses receive an enforced policy; CSP nonces are unique per response.
+  app.use(httpSecurity);
 
   if (
     emailOtpService !== undefined &&
