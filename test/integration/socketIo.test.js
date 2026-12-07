@@ -127,6 +127,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       if (id === './services/rateLimitService') {
         return require(path.join(repositoryRoot, 'services', 'rateLimitService'));
       }
+      if (id === './services/productionEmailOtp') {
+        return { createProductionEmailOtpDependencies() { return {}; } };
+      }
       if (id === './services/sessionStore') {
         return require(path.join(repositoryRoot, 'services', 'sessionStore'));
       }

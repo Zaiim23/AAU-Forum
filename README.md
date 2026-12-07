@@ -57,7 +57,7 @@ This project is a prototype, but security-relevant behaviour is handled explicit
 - `POST /register`, `POST /email-otp/request`, and `POST /email-otp/verify` are the authentication endpoints. Six-digit OTPs are verified before an authenticated session is established. Session regeneration rotates the CSRF token.
 - State-changing requests require `_csrf` in the body or multipart form (multipart form fields are checked before Multer processing) or the `X-CSRF-Token` header. Token comparison is constant-time. Safe `GET`, `HEAD`, and `OPTIONS` methods do not require CSRF validation, and `_csrf` is preserved.
 - Authentication abuse controls are in-memory per-IP/per-email rate limits; distributed deployments need a shared persistent rate-limit store.
-- OTPs are sent through an injected email sender. No real email provider is configured in this repository.
+- OTPs are sent through an injected email sender. Production can use the Gmail API transport; automated tests do not contact Google, Gmail, email recipients, or MongoDB.
 
 ### Input validation
 
@@ -69,7 +69,58 @@ This project is a prototype, but security-relevant behaviour is handled explicit
 
 ### Known security limitations
 
-This is not a hardened production deployment. Before real-world use, it should use a persistent session store and shared rate-limit store, add security headers (for example via Helmet), configure a real email provider, and run automated dependency and security testing.
+This is not a hardened production deployment. Persistent MongoDB-backed sessions, HTTP security headers + CSP, and the production Gmail API Email OTP transport are implemented. Before real-world use:
+
+- Replace process-local rate limiting with a shared/distributed rate-limit store for multi-instance or restart-resistant quotas.
+- Verify live Gmail API delivery + production OAuth + sender + provider configuration in an approved environment; live delivery has not yet been verified.
+- Complete production-specific security testing and verify deployment configuration.
+- For multi-instance operation, address Socket.IO adapter + distributed session-operation serialization + session concurrency separately.
+
+## Production Email OTP: Gmail API
+
+Production uses the **Gmail API with OAuth 2.0**, not SMTP and not a paid email service. Use a dedicated sender account, `aauforum.dk@gmail.com`. The OAuth client and refresh token must authorize this account with only the required `https://www.googleapis.com/auth/gmail.send` scope. `EMAIL_FROM` must contain a valid sender address on that account (or a separately verified alias); a display name is not accepted.
+
+### Google setup
+
+1. Create or select a Google Cloud project and enable the **Gmail API**.
+2. Configure the OAuth consent screen. If it is in testing with an external audience, add the dedicated sender as an authorized test user. Use a verified application/organization configuration appropriate for production rather than leaving unrelated users in testing.
+3. Create an **OAuth 2.0 Client ID** + client secret. Web applications need a matching redirect URI during authorization; Desktop apps can complete authorization locally. That redirect URI is used only while obtaining authorization, not read by this application.
+4. Complete OAuth authorization for `aauforum.dk@gmail.com` with `gmail.send`, obtain a **refresh token**, and keep it outside the repository. Do not reuse a refresh token issued for another account or a broader unnecessary scope.
+5. Store the client ID, client secret, refresh token, sender address, and independent OTP HMAC secret in protected environment variables. Never commit `.env`, paste tokens into source/docs, print provider credentials, or expose OTPs/message contents in logs.
+
+### Required production environment variables
+
+| Variable | Purpose | Secret |
+| --- | --- | --- |
+| `GOOGLE_OAUTH_CLIENT_ID` | OAuth2Client client ID for the Google Cloud OAuth client. | No |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth2Client client secret. | Yes |
+| `GOOGLE_OAUTH_REFRESH_TOKEN` | Refresh token authorized for `aauforum.dk@gmail.com` with `gmail.send`. | Yes |
+| `EMAIL_FROM` | Valid bare sender email address, `aauforum.dk@gmail.com`. | No |
+| `OTP_SECRET` | Independent random HMAC secret, at least 32 secure characters; **not** `SESSION_SECRET`. | Yes |
+
+Production also retains `NODE_ENV=production`, `MONGODB_URI`, `SESSION_SECRET`, `PORT`, and session/proxy configuration. In production, missing, blank, malformed, or invalid values above fail startup safely; there is no insecure fallback. No real Gmail, Google OAuth, or MongoDB operation is performed by unit/integration tests.
+
+Suggested protected environment entries (replace every `<...>` value; never commit real values):
+
+```env
+NODE_ENV=production
+GOOGLE_OAUTH_CLIENT_ID=<google-oauth-client-id>
+GOOGLE_OAUTH_CLIENT_SECRET=<google-oauth-client-secret>
+GOOGLE_OAUTH_REFRESH_TOKEN=<authorized-gmail-refresh-token>
+EMAIL_FROM=aauforum.dk@gmail.com
+OTP_SECRET=<independent-generated-secret-32-or-more-characters>
+MONGODB_URI=<mongodb-connection-string>
+SESSION_SECRET=<separate-long-random-session-secret>
+PORT=3000
+```
+
+### Transport + deployment checks
+
+- `services/gmailApiTransport.js` sends `POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send`. `google-auth-library` `OAuth2Client` obtains an access token using `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REFRESH_TOKEN`. Access tokens are neither stored in repository configuration nor logged.
+- Messages are UTF-8 MIME. `To`, `From`, `Subject`, optional `Reply-To`, HTML/text content, and header injection are validated; `Subject` uses RFC 2047 encoding, body content is base64-encoded, CRLF line endings are generated, and the complete MIME message is base64url-encoded in `{ raw }`. Only generated output is sent.
+- `services/productionEmailOtp.js` constructs `createGmailApiTransport` → `createEmailDelivery` → `createEmailOtpService`, reusing `createMongoOtpStore({ OTPToken })`. `mongoOtpStore` stores only keyed HMAC-SHA256 OTP hashes, expiry, failed attempts, and normalized email; plaintext OTPs are not stored. OTP requests remain single-use-at-verification, five-minute, five-attempt service behavior provided by the existing service; provider delivery failure does not expose diagnostics.
+- The existing `OTPToken` model uses collection `otp_tokens`. This change creates no collection, documents, migrations, or indexes. Before production, separately verify MongoDB permissions + existing `emailNormalized`, `expiresAt`, and any TTL indexes, without synchronizing or deleting indexes.
+- On an approved staging deployment, verify OAuth refresh + `gmail.send`, sender + `EMAIL_FROM`, recipient delivery, OTP request + verify + registration + session creation, provider-outage generic responses + sanitized logs, rate limiting + CSRF + OTP expiry/attempts + concurrent verification, MongoDB OTP persistence, restarts, production runtime + Render environment + egress. **No live Gmail/Google/MongoDB verification was performed in this repository change.** Rotate any credential exposed outside protected environment storage.
 
 ## Getting Started
 
@@ -77,7 +128,7 @@ This is not a hardened production deployment. Before real-world use, it should u
 
 Before running the project locally, make sure you have the following installed:
 
-- **Node.js** (version 18 or later) – download from [https://nodejs.org](https://nodejs.org)
+- **Node.js** (version 20.19 or later) – download from [https://nodejs.org](https://nodejs.org)
 - **MongoDB** – either a local installation or a free cloud cluster from [MongoDB Atlas](https://www.mongodb.com/cloud/atlas)
 
 ### Installation
@@ -152,9 +203,9 @@ Personal and confidential information has been removed. University reports, proc
 
 This is a prototype. Current limitations include:
 
-- In-memory session store (sessions reset when the server restarts)
+- Persistent MongoDB-backed sessions replace in-memory sessions; verify external session retention + TTL + backups + restarts in production
 - Uploaded images are stored on the server filesystem and may not persist between deploys on free hosting
-- No real email provider is configured; production requires an injected OTP email sender
+- Gmail API delivery requires protected production OAuth + sender configuration; live Gmail delivery has not been verified in this repository
 - No moderation tools
 - No persistent notification storage across sessions
 

@@ -11,6 +11,7 @@ const { tPost, Event, Poll } = require('./models/noteModel');
 const { isValidObjectId } = require('./services/socketIoService');
 const { createApp } = require('./appFactory');
 const { createSessionStore } = require('./services/sessionStore');
+const { createProductionEmailOtpDependencies } = require('./services/productionEmailOtp');
 const { trackSessionOperations } = require('./services/sessionOperationTracker');
 const { createGracefulShutdown, registerGracefulShutdown } = require('./services/gracefulShutdown');
 const { logSafeError } = require('./services/safeLogging');
@@ -44,10 +45,17 @@ function buildSessionMiddleware(sessionStore, environment = process.env, secure 
   });
 }
 
-function createForumServer({ sessionMiddleware, sessionStore = null } = {}) {
+function createForumServer({
+  sessionMiddleware,
+  sessionStore = null,
+  emailOtpService,
+  otpStore,
+  otpSecret,
+  userModel
+} = {}) {
   if (typeof sessionMiddleware !== 'function') throw new TypeError('sessionMiddleware must be a function.');
 
-  app = createApp({ sessionMiddleware });
+  app = createApp({ sessionMiddleware, emailOtpService, otpStore, otpSecret, userModel });
   server = http.createServer(app);
   io = new Server(server, {
     allowRequest(req, callback) {
@@ -446,10 +454,29 @@ async function start(options = {}) {
   const createForumServerFn = options.createForumServerFn || createForumServer;
   const listenFn = options.listenFn || listen;
 
+  let emailOtpService = options.emailOtpService;
+  let otpStore = options.otpStore;
+  let otpSecret = options.otpSecret;
+  const userModel = options.userModel === undefined ? dbUser : options.userModel;
+
   // Validate configuration before opening MongoDB or listening for traffic.
   if (production) {
     if (!process.env.MONGODB_URI || !process.env.MONGODB_URI.trim()) throw new Error('MONGODB_URI is required.');
     getSessionSecret(process.env, 'production');
+
+    const productionEmailOtp = createProductionEmailOtpDependencies(process.env, {
+      emailOtpService,
+      otpStore,
+      otpSecret,
+      OTPToken: options.OTPToken,
+      emailDelivery: options.emailDelivery,
+      transport: options.transport,
+      oauth2Client: options.oauth2Client,
+      fetchImpl: options.fetchImpl
+    });
+    emailOtpService = productionEmailOtp.emailOtpService;
+    otpStore = productionEmailOtp.otpStore;
+    otpSecret = productionEmailOtp.otpSecret;
   }
 
   await connectDatabaseFn({ required: true });
@@ -481,7 +508,14 @@ async function start(options = {}) {
   if (typeof sessionMiddleware !== 'function') throw new TypeError('Session middleware initialization failed.');
 
   sessionOperationTracker = trackSessionOperations(sessionStore);
-  const forumServer = createForumServerFn({ sessionMiddleware, sessionStore });
+  const forumServer = createForumServerFn({
+    sessionMiddleware,
+    sessionStore,
+    emailOtpService,
+    otpStore,
+    otpSecret,
+    userModel
+  });
   activeSessionStore = sessionStore;
   const port = Number(options.port ?? process.env.PORT) || 3000;
 

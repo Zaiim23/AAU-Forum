@@ -88,7 +88,68 @@ test('start verifies MongoDB then constructs MongoStore session middleware + sha
   assert.equal(source.includes('new session.MemoryStore'), false);
   assert.equal(source.includes('MemoryStore'), false);
   assert.ok(source.includes('io.engine.use(sessionMiddleware);'));
-  assert.ok(source.includes('createApp({ sessionMiddleware });'));
+  assert.ok(source.includes('createApp({ sessionMiddleware, emailOtpService, otpStore, otpSecret, userModel });'));
+});
+
+test('production Email OTP dependencies are validated + forwarded; app registration receives same OTP secret + store', async t => {
+  environmentRestore(t, ['MONGODB_URI', 'SESSION_SECRET', 'OTP_SECRET', 'EMAIL_FROM', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REFRESH_TOKEN']);
+  process.env.MONGODB_URI = 'mongodb://localhost/aau-forum-test'; // injected connector; no connection is made
+  process.env.SESSION_SECRET = 's'.repeat(32);
+
+  const sessionStore = { ...sessionStoreDouble(), collectionP: Promise.resolve({}) };
+  const sessionMiddleware = function injectedSessionMiddleware(req, res, next) { next(); };
+  const emailOtpService = { async requestOtp() {} };
+  const otpStore = { async save() {}, async verify() { return false; } };
+  const otpSecret = 'o'.repeat(32);
+  const userModel = { async findOne() {} };
+  let forwarded;
+  let sessionMiddlewareReceived;
+  let connectCalls = 0;
+
+  await start({
+    production: true,
+    emailOtpService,
+    otpStore,
+    otpSecret,
+    userModel,
+    connectDatabaseFn: async () => { connectCalls++; },
+    verifyDatabaseFn: async () => true,
+    sessionStoreFactory: async () => sessionStore,
+    sessionMiddlewareFactory: () => sessionMiddleware,
+    createForumServerFn: options => {
+      forwarded = options;
+      sessionMiddlewareReceived = options.sessionMiddleware;
+      return { app: { set() {} }, server: { listening: false }, io: {} };
+    },
+    listenFn: async () => {},
+    mongoClient: {},
+    dbName: 'aau-forum-test'
+  });
+
+  assert.equal(connectCalls, 1);
+  assert.strictEqual(sessionMiddlewareReceived, sessionMiddleware);
+  assert.strictEqual(forwarded.emailOtpService, emailOtpService);
+  assert.strictEqual(forwarded.otpStore, otpStore);
+  assert.strictEqual(forwarded.otpSecret, otpSecret);
+  assert.strictEqual(forwarded.userModel, userModel);
+  assert.strictEqual(forwarded.sessionStore, sessionStore);
+});
+
+test('production Email OTP configuration is validated before MongoDB + listening when services are not injected', async t => {
+  environmentRestore(t, ['MONGODB_URI', 'SESSION_SECRET', 'OTP_SECRET', 'EMAIL_FROM', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REFRESH_TOKEN']);
+  process.env.MONGODB_URI = 'mongodb://localhost/aau-forum-test';
+  process.env.SESSION_SECRET = 's'.repeat(32);
+  delete process.env.OTP_SECRET;
+
+  let connectCalls = 0;
+  let listenCalls = 0;
+  await assert.rejects(start({
+    production: true,
+    connectDatabaseFn: async () => { connectCalls++; },
+    listenFn: async () => { listenCalls++; }
+  }), /OTP_SECRET/);
+  assert.equal(connectCalls, 0);
+  assert.equal(listenCalls, 0);
 });
 
 test('same session middleware is registered for Express + Socket.IO; existing cookie/session policy + session fields unchanged', async () => {
