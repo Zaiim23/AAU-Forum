@@ -124,6 +124,15 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       if (id === './services/rateLimitService') {
         return require(path.join(repositoryRoot, 'services', 'rateLimitService'));
       }
+      if (id === './services/sessionStore') {
+        return require(path.join(repositoryRoot, 'services', 'sessionStore'));
+      }
+      if (id === './services/sessionOperationTracker') {
+        return require(path.join(repositoryRoot, 'services', 'sessionOperationTracker'));
+      }
+      if (id === './services/gracefulShutdown') {
+        return require(path.join(repositoryRoot, 'services', 'gracefulShutdown'));
+      }
       if (id === './services/socketIoService') {
         return require(path.join(repositoryRoot, 'services', 'socketIoService'));
       }
@@ -138,10 +147,18 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
 
   vm.runInNewContext(serverSource, sandbox, { filename: 'server.js' });
 
+  const forumServer = sandbox.module.exports.createForumServer({
+    sessionMiddleware: session({
+      secret: 'x'.repeat(32),
+      resave: false,
+      saveUninitialized: true
+    })
+  });
+
   return {
-    app,
-    server: sandbox.module.exports.server,
-    io: sandbox.module.exports.io,
+    app: forumServer.app,
+    server: forumServer.server,
+    io: forumServer.io,
     conversationCalls,
     userLookupCalls,
     waitForUserLookup(count = 1) {

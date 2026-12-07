@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const http = require('http');
 const session = require('express-session');
+const mongoose = require('mongoose');
 const { Server } = require('socket.io');
 const { createRateLimiter } = require('./services/rateLimitService');
 const connectDatabase = require('./config/database');
@@ -9,6 +10,9 @@ const { Conversation, dbUser } = require('./models/noteModel');
 const { tPost, Event, Poll } = require('./models/noteModel');
 const { isValidObjectId } = require('./services/socketIoService');
 const { createApp } = require('./appFactory');
+const { createSessionStore } = require('./services/sessionStore');
+const { trackSessionOperations } = require('./services/sessionOperationTracker');
+const { createGracefulShutdown, registerGracefulShutdown } = require('./services/gracefulShutdown');
 const {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_MS,
@@ -18,25 +22,63 @@ const {
   isMinimalSessionUser
 } = require(require('node:path').join(__dirname, 'services', 'sessionService'));
 
-const production = isProduction(process.env);
-const sessionMiddleware = session({
-  name: SESSION_COOKIE_NAME,
-  secret: getSessionSecret(process.env, production ? 'production' : 'test'),
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    ...sessionCookieOptions(production),
-    maxAge: SESSION_MAX_AGE_MS
+let app = null;
+let server = null;
+let io = null;
+let activeSessionStore = null;
+let sessionOperationTracker = { waitForIdle() { return Promise.resolve(); } };
+
+function buildSessionMiddleware(sessionStore, environment = process.env, secure = isProduction(environment)) {
+  return session({
+    name: SESSION_COOKIE_NAME,
+    secret: getSessionSecret(environment, secure ? 'production' : 'test'),
+    resave: false,
+    saveUninitialized: false,
+    store: sessionStore,
+    cookie: {
+      ...sessionCookieOptions(secure),
+      maxAge: SESSION_MAX_AGE_MS
+    }
+  });
+}
+
+function createForumServer({ sessionMiddleware, sessionStore = null } = {}) {
+  if (typeof sessionMiddleware !== 'function') throw new TypeError('sessionMiddleware must be a function.');
+
+  app = createApp({ sessionMiddleware });
+  server = http.createServer(app);
+  io = new Server(server);
+  activeSessionStore = sessionStore;
+
+  app.set('io', io);
+  io.engine.use(sessionMiddleware);
+  registerSocketHandlers();
+
+  return { app, server, io, sessionMiddleware, sessionStore };
+}
+
+async function closeSocketIoAndHttpServer() {
+  if (io) { await io.close(); return; }
+  if (server?.listening) {
+    await new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    });
   }
+}
+
+function forceCloseConnections() {
+  try { io?.disconnectSockets(true); } catch { /* Continue forced HTTP closure. */ }
+  try { server?.closeAllConnections?.(); } catch { /* Continue shutdown. */ }
+  try { server?.closeIdleConnections?.(); } catch { /* Continue shutdown. */ }
+}
+
+const shutdown = createGracefulShutdown({
+  closeSocketIoAndHttpServer,
+  waitForSessionOperations: () => sessionOperationTracker.waitForIdle(),
+  disconnectDatabase: () => mongoose.disconnect(),
+  forceClose: forceCloseConnections
 });
 
-const app = createApp({ sessionMiddleware });
-const server = http.createServer(app);
-const io = new Server(server);
-
-app.set('io', io);
-
-io.engine.use(sessionMiddleware);
 async function authenticateSocket(socket) {
   const session = socket.request.session;
   const sessionUser = session?.user;
@@ -77,7 +119,8 @@ function checkNotificationRateLimit(socket) {
   return true;
 }
 
-io.on('connection', async socket => {
+function registerSocketHandlers() {
+  io.on('connection', async socket => {
   const user = await authenticateSocket(socket);
   if (!user) return;
 
@@ -157,7 +200,8 @@ io.on('connection', async socket => {
       list => list.filter(item => item.id !== notificationId)
     );
   }));
-});
+  });
+}
 
 // Serialize protected events per socket so async revalidation, session reloads,
 // room joins, and persistence cannot interleave on a single socket.
@@ -354,12 +398,101 @@ async function requireRevalidatedAuthentication(socket) {
   }
 }
 
-async function start() {
-  await connectDatabase();
-  const port = Number(process.env.PORT) || 3000;
-  server.listen(port, () => console.log(`Server running on http://localhost:${port}`));
+async function verifyMongoDatabase() {
+  if (mongoose.connection.readyState !== 1) throw new Error('MongoDB is not connected.');
+  if (!mongoose.connection.db || !mongoose.connection.getClient()) throw new Error('MongoDB client is not available.');
+  if (!mongoose.connection.name) throw new Error('MongoDB database name is required.');
+  await mongoose.connection.db.admin().ping();
+  return true;
 }
 
-if (require.main === module) start();
+async function listen(serverInstance, port) {
+  return new Promise((resolve, reject) => {
+    const onError = error => reject(error);
+    serverInstance.once('error', onError);
+    serverInstance.listen(port, () => {
+      serverInstance.off('error', onError);
+      console.log(`Server running on http://localhost:${port}`);
+      resolve();
+    });
+  });
+}
 
-module.exports = { app, server, io, updateNotificationCount, clearNotifications };
+async function start(options = {}) {
+  const production = options.production ?? isProduction(process.env);
+  const connectDatabaseFn = options.connectDatabaseFn || connectDatabase;
+  const verifyDatabaseFn = options.verifyDatabaseFn || verifyMongoDatabase;
+  const sessionStoreFactory = options.sessionStoreFactory || createSessionStore;
+  const sessionMiddlewareFactory = options.sessionMiddlewareFactory || buildSessionMiddleware;
+  const createForumServerFn = options.createForumServerFn || createForumServer;
+  const listenFn = options.listenFn || listen;
+
+  // Validate configuration before opening MongoDB or listening for traffic.
+  if (production) {
+    if (!process.env.MONGODB_URI || !process.env.MONGODB_URI.trim()) throw new Error('MONGODB_URI is required.');
+    getSessionSecret(process.env, 'production');
+  }
+
+  await connectDatabaseFn({ required: true });
+  await verifyDatabaseFn();
+
+  const client = options.mongoClient || mongoose.connection.getClient();
+  const dbName = options.dbName || mongoose.connection.name;
+  if (!client) throw new Error('An existing connected MongoDB client is required.');
+  if (typeof dbName !== 'string' || dbName.trim().length === 0) throw new Error('A MongoDB database name is required.');
+
+  const sessionStore = await sessionStoreFactory({
+    client,
+    dbName,
+    collectionName: 'sessions',
+    ttl: SESSION_MAX_AGE_MS / 1000,
+    autoRemove: 'disabled',
+    stringify: true
+  });
+  if (!sessionStore) throw new Error('Persistent session store initialization failed.');
+  for (const method of ['get', 'set', 'destroy', 'touch', 'regenerate', 'createSession']) {
+    if (typeof sessionStore[method] !== 'function') throw new TypeError(`Persistent session store ${method}() is required.`);
+  }
+
+  // Connect-mongo constructs its collection promise immediately. Await its
+  // non-writing collection initialization; autoRemove disabled creates no index.
+  if (sessionStore.collectionP) await sessionStore.collectionP;
+
+  const sessionMiddleware = sessionMiddlewareFactory(sessionStore, process.env, production);
+  if (typeof sessionMiddleware !== 'function') throw new TypeError('Session middleware initialization failed.');
+
+  sessionOperationTracker = trackSessionOperations(sessionStore);
+  const forumServer = createForumServerFn({ sessionMiddleware, sessionStore });
+  activeSessionStore = sessionStore;
+  const port = Number(options.port ?? process.env.PORT) || 3000;
+
+  await listenFn(forumServer.server, port);
+  return forumServer;
+}
+
+if (require.main === module) {
+  registerGracefulShutdown(shutdown);
+  start().catch(async error => {
+    console.error('Unable to start AAU-Forum.', error);
+    try { await shutdown(); }
+    catch (shutdownError) { console.error('Startup cleanup failed.', shutdownError); }
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  updateNotificationCount,
+  clearNotifications,
+  createForumServer,
+  buildSessionMiddleware,
+  start,
+  shutdown,
+  verifyMongoDatabase
+};
+
+Object.defineProperties(module.exports, {
+  app: { enumerable: true, get() { return app; } },
+  server: { enumerable: true, get() { return server; } },
+  io: { enumerable: true, get() { return io; } },
+  sessionStore: { enumerable: true, get() { return activeSessionStore; } }
+});
