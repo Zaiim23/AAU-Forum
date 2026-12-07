@@ -5,6 +5,7 @@ const { exposeSessionUser } = require('./middleware/auth');
 const { csrfProtection } = require('./middleware/csrf');
 const { establishAuthenticatedSession } = require('./services/sessionService');
 const { dbUser } = require('./models/noteModel');
+const { safeLocalUrl, safeImageUrl, safeProfileHref } = require('./public/js/safeNavigation');
 
 function createApp({
   sessionMiddleware,
@@ -43,6 +44,9 @@ function createApp({
   app.set('notifications', notifications);
   app.set('view engine', 'ejs');
   app.set('views', path.join(__dirname, 'views'));
+  app.locals.safeLocalUrl = safeLocalUrl;
+  app.locals.safeImageUrl = safeImageUrl;
+  app.locals.safeProfileHref = safeProfileHref;
   app.use(express.urlencoded({ extended: true }));
   app.use(express.json());
   app.use(sessionMiddleware);

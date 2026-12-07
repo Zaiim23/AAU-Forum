@@ -41,7 +41,40 @@
 
   const dropdown = document.querySelector('[data-notification-dropdown]');
   const list = document.querySelector('[data-notification-list]');
-  const renderNotifications = notifications => { if (!list) return; list.innerHTML = notifications.length ? notifications.map(item => `<a class="notification-item" href="${item.link || '#'}" data-notification-id="${item.id}"><span>${item.text}</span><small>${formatDate(item.createdAt)}</small></a>`).join('') : '<p class="muted notification-empty">No notifications</p>'; };
+  const safeNavigation = window.AAUForumSafeNavigation || {};
+  const safeLocalUrl = value => safeNavigation.safeLocalUrl?.(value) || null;
+  const safeImageUrl = value => safeNavigation.safeImageUrl?.(value) || null;
+  const safeProfileHref = value => safeNavigation.safeProfileHref?.(value) || '#';
+
+  const renderNotifications = notifications => {
+    if (!list) return;
+    const items = Array.isArray(notifications) ? notifications : [];
+
+    if (items.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted notification-empty';
+      empty.textContent = 'No notifications';
+      list.replaceChildren(empty);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const item of items) {
+      const notification = item || {};
+      const anchor = document.createElement('a');
+      anchor.className = 'notification-item';
+      anchor.href = safeLocalUrl(notification.link) || '#';
+      anchor.dataset.notificationId = notification.id == null ? '' : String(notification.id);
+
+      const text = document.createElement('span');
+      text.textContent = notification.text == null ? '' : String(notification.text);
+      const timestamp = document.createElement('small');
+      timestamp.textContent = formatDate(notification.createdAt);
+      anchor.append(text, timestamp);
+      fragment.append(anchor);
+    }
+    list.replaceChildren(fragment);
+  };
   document.querySelector('[data-notifications]')?.addEventListener('click', event => { const open = dropdown?.classList.toggle('hidden') === false; event.currentTarget.setAttribute('aria-expanded', String(open)); });
   document.querySelector('[data-clear-notifications]')?.addEventListener('click', () => { renderNotifications([]); updateBadge(0); socket?.emit('notifications:clear'); });
   list?.addEventListener('click', event => { const item = event.target.closest('[data-notification-id]'); if (item) socket?.emit('notifications:remove', item.dataset.notificationId); });
@@ -59,22 +92,74 @@
   };
 
   const appendComment = payload => {
-    const commentsSection = document.querySelector(`[data-comments="${payload.itemId}"]`);
+    if (!payload || typeof payload !== 'object') return;
+    const itemId = payload.itemId == null ? '' : String(payload.itemId);
+    const commentsSection = [...document.querySelectorAll('[data-comments]')]
+      .find(element => element.dataset.comments === itemId);
     const comments = commentsSection?.querySelector('.comment-list');
     if (!comments) return;
-    const comment = payload.comment;
+
+    const comment = payload.comment || {};
+    const user = comment.user || {};
     const card = document.createElement('article');
     card.className = 'comment-card';
-    card.dataset.commentId = comment._id;
-    card.innerHTML = `<a href="/profile/${comment.user._id}"><img class="avatar" src="${comment.user.profilePic || '/images/default.png'}" alt=""></a><div class="comment-body"><div class="comment-meta"><a href="/profile/${comment.user._id}"><strong></strong></a><small>${formatDate(comment.createdAt)}</small></div><p></p></div>`;
-    card.querySelector('strong').textContent = comment.user.username;
-    card.querySelector('p').textContent = comment.text;
+    card.dataset.commentId = comment._id == null ? '' : String(comment._id);
+
+    const profileLink = document.createElement('a');
+    profileLink.href = safeProfileHref(user._id);
+    const avatar = document.createElement('img');
+    avatar.className = 'avatar';
+    avatar.src = safeImageUrl(user.profilePic) || '/images/default.png';
+    avatar.alt = '';
+    profileLink.appendChild(avatar);
+
+    const body = document.createElement('div');
+    body.className = 'comment-body';
+    const meta = document.createElement('div');
+    meta.className = 'comment-meta';
+
+    const authorLink = document.createElement('a');
+    authorLink.href = safeProfileHref(user._id);
+    const username = document.createElement('strong');
+    username.textContent = user.username == null ? 'Unknown user' : String(user.username);
+    authorLink.appendChild(username);
+
+    const timestamp = document.createElement('small');
+    timestamp.textContent = formatDate(comment.createdAt);
+    meta.append(authorLink, timestamp);
+
+    const text = document.createElement('p');
+    text.textContent = comment.text == null ? '' : String(comment.text);
+    body.append(meta, text);
+    card.append(profileLink, body);
+
     comments.querySelector('[data-empty-comments]')?.remove();
     comments.appendChild(card);
   };
 
   socket?.on('notifications:init', payload => { renderNotifications(payload.notifications || []); updateBadge(payload.count); });
-  socket?.on('notification:new', payload => { const current = list?.querySelectorAll('[data-notification-id]').length || 0; if (list) { const empty = list.querySelector('.notification-empty'); empty?.remove(); list.insertAdjacentHTML('afterbegin', `<a class="notification-item" href="${payload.link || '#'}" data-notification-id="${payload.id}"><span>${payload.text}</span><small>${formatDate(payload.createdAt)}</small></a>`); } updateBadge(payload.count || current + 1); sound(); });
+  socket?.on('notification:new', payload => {
+    const notification = payload || {};
+    const current = list?.querySelectorAll('[data-notification-id]').length || 0;
+    if (list) {
+      const empty = list.querySelector('.notification-empty');
+      empty?.remove();
+
+      const anchor = document.createElement('a');
+      anchor.className = 'notification-item';
+      anchor.href = safeLocalUrl(notification.link) || '#';
+      anchor.dataset.notificationId = notification.id == null ? '' : String(notification.id);
+
+      const text = document.createElement('span');
+      text.textContent = notification.text == null ? '' : String(notification.text);
+      const timestamp = document.createElement('small');
+      timestamp.textContent = formatDate(notification.createdAt);
+      anchor.append(text, timestamp);
+      list.insertBefore(anchor, list.firstChild);
+    }
+    updateBadge(notification.count || current + 1);
+    sound();
+  });
   socket?.on('notification:count', payload => updateBadge(payload.count));
   socket?.on('message:new', payload => {
     appendMessage(payload);

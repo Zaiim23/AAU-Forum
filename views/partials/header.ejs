@@ -3,14 +3,14 @@
   <label class="search-wrap"><span class="sr-only">Search</span><input class="search" type="search" placeholder="Search"></label>
   <div class="header-actions">
     <% if (currentUser) { %>
-      <a class="profile-link" href="/profile/<%= currentUser._id %>"><img class="avatar avatar-small" src="<%= currentUser.profilePic || '/images/default.png' %>" alt="Your profile picture"><span><%= currentUser.username %></span></a>
+      <a class="profile-link" href="<%= safeProfileHref(currentUser._id) %>"><img class="avatar avatar-small" src="<%= safeImageUrl(currentUser.profilePic) || '/images/default.png' %>" alt="Your profile picture"><span><%= currentUser.username %></span></a>
       <a class="icon-button" href="/settings" aria-label="Settings">⚙</a>
     <% } else { %><a class="text-link" href="/login">Login</a><% } %>
     <div class="notification-wrap">
       <button class="icon-button notification-button" type="button" data-notifications aria-expanded="false" aria-label="Notifications"><img src="/images/Notification.png" alt=""><span class="notification-badge <%= notificationCount ? '' : 'hidden' %>" data-notification-count><%= notificationCount || '' %></span></button>
       <div class="notification-dropdown hidden" data-notification-dropdown>
         <div class="notification-heading"><strong>Notifications</strong><button type="button" class="button button-quiet" data-clear-notifications>Clear all</button></div>
-        <div data-notification-list><% if (!notifications.length) { %><p class="muted notification-empty">No notifications</p><% } else { notifications.forEach(notification => { %><a class="notification-item" href="<%= notification.link || '#' %>" data-notification-id="<%= notification.id %>"><span><%= notification.text %></span><small><%= formatDate(notification.createdAt) %></small></a><% }) } %></div>
+        <div data-notification-list><% if (!notifications.length) { %><p class="muted notification-empty">No notifications</p><% } else { notifications.forEach(notification => { %><a class="notification-item" href="<%= safeLocalUrl(notification.link) || '#' %>" data-notification-id="<%= notification.id == null ? '' : String(notification.id) %>"><span><%= notification.text == null ? '' : String(notification.text) %></span><small><%= formatDate(notification.createdAt) %></small></a><% }) } %></div>
       </div>
     </div>
     <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="Toggle dark mode"><span aria-hidden="true">◐</span></button>

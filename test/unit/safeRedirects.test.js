@@ -1,0 +1,197 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { addComment, deleteComment, sendResult } = require('../../controllers/noteController');
+const { tPost } = require('../../models/noteModel');
+const { createApp, createRequest } = require('../helpers/http');
+const { createControllerResponse } = require('../helpers/controller');
+
+const UNSAFE_REDIRECTS = [
+  'javascript:alert(1)',
+  'JaVaScRiPt:alert(1)',
+  'javascript&#58;alert(1)',
+  'data:text/html,<script>alert(1)</script>',
+  'vbscript:msgbox(1)',
+  'https://evil.example',
+  'http://evil.example',
+  '//evil.example',
+  '//evil.example/path',
+  'https:evil.example',
+  'relative-path',
+  '../evil',
+  '\\evil',
+  '/\\evil',
+  '/%5Cevil',
+  '/%5cevil',
+  '/foo\\bar',
+  '/foo\nbar',
+  '/foo\rbar',
+  '/foo\tbar',
+  '/foo bar',
+  ' /foo',
+  '/foo ',
+  '/foo\u00a0bar',
+  '#foo',
+  '#javascript:alert(1)',
+  null,
+  undefined,
+  123,
+  { toString() { return 'javascript:alert(1)'; } }
+];
+
+const VALID_REDIRECTS = ['/', '#', '/post/1', '/Events/1', '/Messages/1', '/Polls?x=1#results'];
+
+function createFakeCommentApp() {
+  const app = createApp({ notificationCounts: new Map(), notifications: new Map() });
+  app.set('io', { to() { return { emit() {} }; } });
+  return app;
+}
+
+test('sendResult permits safe local redirects and always blocks unsafe external or script URLs', () => {
+  for (const redirect of UNSAFE_REDIRECTS) {
+    const req = createRequest({ headers: {} });
+    const res = createControllerResponse();
+    sendResult(req, res, { ok: true }, redirect);
+    assert.deepEqual(res.redirects, ['/'], String(redirect));
+  }
+
+  for (const redirect of VALID_REDIRECTS) {
+    const req = createRequest({ headers: {} });
+    const res = createControllerResponse();
+    sendResult(req, res, { ok: true }, redirect);
+    assert.deepEqual(res.redirects, [redirect], String(redirect));
+  }
+});
+
+test('sendResult does not redirect at all when JSON response is requested', () => {
+  const req = createRequest({ headers: { accept: 'application/json' } });
+  const res = createControllerResponse();
+  sendResult(req, res, { ok: true }, 'javascript:alert(1)');
+  assert.deepEqual(res.redirects, []);
+  assert.equal(res.jsonCalls.length, 1);
+});
+
+test('addComment rejects unsafe redirectTo values and uses safe internal destinations instead', async t => {
+  for (const redirectTo of UNSAFE_REDIRECTS) {
+    let findCalls = 0;
+    const initial = { _id: 'item-1', userId: 'user-2', comments: [], async save() {} };
+    const populated = { _id: 'item-1', comments: [{ _id: 'comment-1' }], async populate() { return this; } };
+    const findById = t.mock.method(tPost, 'findById', () => {
+      findCalls += 1;
+      return findCalls === 1 ? initial : populated;
+    });
+
+    const req = createRequest({
+      session: {},
+      user: { _id: 'user-1', username: 'Attacker' },
+      headers: {},
+      body: { itemType: 'post', itemId: 'item-1', text: 'hello', redirectTo },
+      app: createFakeCommentApp()
+    });
+    const res = createControllerResponse();
+    await addComment(req, res);
+    findById.mock.restore();
+
+    assert.deepEqual(res.redirects, ['/'], String(redirectTo));
+    assert.equal(initial.comments[0].text, 'hello');
+  }
+});
+
+test('addComment rejects unsafe redirectTo even when no comment can be added', async t => {
+  const findById = t.mock.method(tPost, 'findById', async () => null);
+  try {
+    const req = createRequest({
+      session: {},
+      user: { _id: 'user-1', username: 'Attacker' },
+      headers: {},
+      body: { itemType: 'post', itemId: 'item-1', text: 'hello', redirectTo: 'javascript:alert(1)' },
+      app: createFakeCommentApp()
+    });
+    const res = createControllerResponse();
+    await addComment(req, res);
+    assert.deepEqual(res.redirects, ['/']);
+  } finally {
+    findById.mock.restore();
+  }
+});
+
+test('addComment preserves valid existing internal redirects and generated notification links', async t => {
+  const redirectTo = '/post/item-1?x=1#comments';
+  let findCalls = 0;
+  const initial = { _id: 'item-1', userId: 'user-2', comments: [], async save() {} };
+  const populated = { _id: 'item-1', comments: [{ _id: 'comment-1' }], async populate() { return this; } };
+  const findById = t.mock.method(tPost, 'findById', () => {
+    findCalls += 1;
+    return findCalls === 1 ? initial : populated;
+  });
+  try {
+    const app = createFakeCommentApp();
+    const req = createRequest({
+      session: {},
+      user: { _id: 'user-1', username: 'Alice' },
+      headers: {},
+      body: { itemType: 'post', itemId: 'item-1', text: 'hello', redirectTo },
+      app
+    });
+    const res = createControllerResponse();
+    await addComment(req, res);
+
+    assert.deepEqual(res.redirects, [redirectTo]);
+    const recipientNotifications = app.get('notifications').get('user-2') || [];
+    assert.equal(recipientNotifications.at(-1)?.link, redirectTo);
+  } finally {
+    findById.mock.restore();
+  }
+});
+
+test('deleteComment rejects unsafe redirectTo values in both matching and non-matching comment paths', async t => {
+  for (const comment of [
+    { _id: 'comment-1', user: 'user-1', deleteOne() {} },
+    null
+  ]) {
+    for (const redirectTo of UNSAFE_REDIRECTS) {
+      const item = {
+        comments: { id() { return comment; } },
+        saved: false,
+        async save() { this.saved = true; }
+      };
+      const findById = t.mock.method(tPost, 'findById', async () => item);
+      try {
+        const req = createRequest({
+          session: {},
+          user: { _id: 'user-1' },
+          headers: {},
+          body: { itemType: 'post', itemId: 'item-1', commentId: 'comment-1', redirectTo },
+          app: createApp()
+        });
+        const res = createControllerResponse();
+        await deleteComment(req, res);
+        assert.deepEqual(res.redirects, ['/'], `${String(redirectTo)} ${comment ? 'matching' : 'nonmatching'}`);
+      } finally {
+        findById.mock.restore();
+      }
+    }
+  }
+});
+
+test('deleteComment preserves valid internal redirects', async t => {
+  const comment = { _id: 'comment-1', user: 'user-1', deleteOne() {} };
+  const item = { comments: { id() { return comment; } }, async save() {} };
+  const findById = t.mock.method(tPost, 'findById', async () => item);
+  try {
+    const req = createRequest({
+      session: {},
+      user: { _id: 'user-1' },
+      headers: {},
+      body: { itemType: 'post', itemId: 'item-1', commentId: 'comment-1', redirectTo: '/post/item-1' },
+      app: createApp()
+    });
+    const res = createControllerResponse();
+    await deleteComment(req, res);
+    assert.deepEqual(res.redirects, ['/post/item-1']);
+  } finally {
+    findById.mock.restore();
+  }
+});

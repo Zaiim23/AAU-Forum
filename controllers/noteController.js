@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { tPost, dbUser, Conversation, Event, Poll } = require('../models/noteModel');
 const { destroySession } = require('../services/sessionService');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
+const { safeLocalUrl } = require('../public/js/safeNavigation');
 
 function tagsFrom(value) {
   return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
@@ -13,8 +14,10 @@ function wantsJson(req) {
 
 function sendResult(req, res, payload, redirect) {
   if (wantsJson(req)) return res.json(payload);
-  return res.redirect(redirect);
+  return res.redirect(safeLocalUrl(redirect) || '/');
 }
+
+exports.sendResult = sendResult;
 
 function addNotification(req, io, userId, notification) {
   if (!userId || userId.toString() === req.user?._id?.toString()) return;
@@ -316,17 +319,18 @@ exports.addComment = async (req, res) => {
   try {
     const Model = req.body.itemType === 'event' ? Event : req.body.itemType === 'post' ? tPost : null;
     if (!Model) return res.redirect('/');
+    const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
     const item = await Model.findById(req.body.itemId);
     const text = String(req.body.text || '').trim();
-    if (!item || !text) return res.redirect(req.body.redirectTo || '/');
+    if (!item || !text) return res.redirect(redirectTo);
     item.comments.push({ user: req.user._id, text });
     await item.save();
     const populated = await Model.findById(item._id).populate('comments.user');
     const comment = populated.comments[populated.comments.length - 1];
     const io = req.app.get('io');
     io.to(`${req.body.itemType}:${item._id}`).emit('comment:new', { itemId: item._id.toString(), comment });
-    addNotification(req, io, item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: req.body.redirectTo || '/' });
-    sendResult(req, res, { ok: true, comment }, req.body.redirectTo || '/');
+    addNotification(req, io, item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: redirectTo });
+    sendResult(req, res, { ok: true, comment }, redirectTo);
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to add your comment.' });
   }
@@ -336,13 +340,14 @@ exports.deleteComment = async (req, res) => {
   try {
     const Model = req.body.itemType === 'event' ? Event : req.body.itemType === 'post' ? tPost : null;
     if (!Model) return res.status(400).send('Invalid item type');
+    const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
     const item = await Model.findById(req.body.itemId);
     const comment = item?.comments.id(req.body.commentId);
-    if (!comment) return res.redirect(req.body.redirectTo || '/');
+    if (!comment) return res.redirect(redirectTo);
     if (comment.user.toString() !== req.user._id.toString()) return res.status(403).send('Not allowed');
     comment.deleteOne();
     await item.save();
-    sendResult(req, res, { ok: true }, req.body.redirectTo || '/');
+    sendResult(req, res, { ok: true }, redirectTo);
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to delete this comment.' });
   }
