@@ -75,32 +75,40 @@ test('sendResult does not redirect at all when JSON response is requested', () =
 
 test('addComment rejects unsafe redirectTo values and uses safe internal destinations instead', async t => {
   for (const redirectTo of UNSAFE_REDIRECTS) {
-    let findCalls = 0;
-    const initial = { _id: '0123456789abcdef0123456a', userId: '0123456789abcdef01234568', comments: [], async save() {} };
-    const populated = { _id: '0123456789abcdef0123456a', comments: [{ _id: '0123456789abcdef0123456c' }], async populate() { return this; } };
-    const findById = t.mock.method(tPost, 'findById', () => {
-      findCalls += 1;
-      return findCalls === 1 ? initial : populated;
+    const updates = [];
+    const update = t.mock.method(tPost, 'findOneAndUpdate', async (filter, document) => {
+      updates.push(document);
+      return { _id: '0123456789abcdef0123456a', userId: '0123456789abcdef01234568' };
     });
+    const findById = t.mock.method(tPost, 'findById', () => ({
+      comments: [{ ...updates[0].$push.comments, user: { _id: '0123456789abcdef01234567', username: 'Attacker' } }],
+      async populate() { return this; }
+    }));
 
-    const req = createRequest({
-      session: {},
-      user: { _id: '0123456789abcdef01234567', username: 'Attacker' },
-      headers: {},
-      body: { itemType: 'post', itemId: '0123456789abcdef0123456a', text: 'hello', redirectTo },
-      app: createFakeCommentApp()
-    });
-    const res = createControllerResponse();
-    await addComment(req, res);
-    findById.mock.restore();
+    try {
+      const req = createRequest({
+        session: {},
+        user: { _id: '0123456789abcdef01234567', username: 'Attacker' },
+        headers: {},
+        body: { itemType: 'post', itemId: '0123456789abcdef0123456a', text: 'hello', redirectTo },
+        app: createFakeCommentApp()
+      });
+      const res = createControllerResponse();
+      await addComment(req, res);
 
-    assert.deepEqual(res.redirects, ['/'], String(redirectTo));
-    assert.equal(initial.comments[0].text, 'hello');
+      assert.deepEqual(res.redirects, ['/'], String(redirectTo));
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].$push.comments.text, 'hello');
+    } finally {
+      update.mock.restore();
+      findById.mock.restore();
+    }
   }
 });
 
 test('addComment rejects unsafe redirectTo even when no comment can be added', async t => {
-  const findById = t.mock.method(tPost, 'findById', async () => null);
+  const update = t.mock.method(tPost, 'findOneAndUpdate', async () => null);
+  const findOne = t.mock.method(tPost, 'findOne', async () => null);
   try {
     const req = createRequest({
       session: {},
@@ -113,19 +121,22 @@ test('addComment rejects unsafe redirectTo even when no comment can be added', a
     await addComment(req, res);
     assert.deepEqual(res.redirects, ['/']);
   } finally {
-    findById.mock.restore();
+    update.mock.restore();
+    findOne.mock.restore();
   }
 });
 
 test('addComment preserves valid existing internal redirects and generated notification links', async t => {
   const redirectTo = '/post/0123456789abcdef0123456a?x=1#comments';
-  let findCalls = 0;
-  const initial = { _id: '0123456789abcdef0123456a', userId: '0123456789abcdef01234568', comments: [], async save() {} };
-  const populated = { _id: '0123456789abcdef0123456a', comments: [{ _id: '0123456789abcdef0123456c' }], async populate() { return this; } };
-  const findById = t.mock.method(tPost, 'findById', () => {
-    findCalls += 1;
-    return findCalls === 1 ? initial : populated;
+  const updates = [];
+  const update = t.mock.method(tPost, 'findOneAndUpdate', async (filter, document) => {
+    updates.push(document);
+    return { _id: '0123456789abcdef0123456a', userId: '0123456789abcdef01234568' };
   });
+  const findById = t.mock.method(tPost, 'findById', () => ({
+    comments: [{ ...updates[0].$push.comments, user: { _id: '0123456789abcdef01234567', username: 'Alice' } }],
+    async populate() { return this; }
+  }));
   try {
     const app = createFakeCommentApp();
     const req = createRequest({
@@ -139,9 +150,11 @@ test('addComment preserves valid existing internal redirects and generated notif
     await addComment(req, res);
 
     assert.deepEqual(res.redirects, [redirectTo]);
+    assert.equal(updates.length, 1);
     const recipientNotifications = app.get('notifications').get('0123456789abcdef01234568') || [];
     assert.equal(recipientNotifications.at(-1)?.link, redirectTo);
   } finally {
+    update.mock.restore();
     findById.mock.restore();
   }
 });

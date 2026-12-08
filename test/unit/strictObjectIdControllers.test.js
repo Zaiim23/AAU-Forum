@@ -156,16 +156,16 @@ test('votePoll.body.answerId rejects invalid + operator-shaped + array + malicio
 });
 
 test('addComment.body.itemId rejects invalid + operator-shaped + array + malicious IDs before querying', async t => {
-  const mocks = mockNoCalls(t, tPost, ['findById']);
-  mockNoCalls(t, Event, ['findById']); // Ensure neither model is called; restored separately below by test runner.
+  const mocks = mockNoCalls(t, tPost, ['findOneAndUpdate', 'findOne', 'findById']);
+  mockNoCalls(t, Event, ['findOneAndUpdate', 'findOne', 'findById']); // Ensure neither model is called; restored separately below by test runner.
   for (const itemId of INVALID_IDS) await addComment(request({ body: { itemType: 'post', itemId, text: 'x' } }), response());
   assertNoCalls(mocks);
   // The Event checks above are separate + tested for addComment itemType event in next test.
 });
 
 test('addComment.body.itemId event + post + invalid itemType + nested + arrays reject before MongoDB', async t => {
-  const postMocks = mockNoCalls(t, tPost, ['findById']);
-  const eventMocks = mockNoCalls(t, Event, ['findById']);
+  const postMocks = mockNoCalls(t, tPost, ['findOneAndUpdate', 'findOne', 'findById']);
+  const eventMocks = mockNoCalls(t, Event, ['findOneAndUpdate', 'findOne', 'findById']);
   for (const itemId of INVALID_IDS) {
     await addComment(request({ body: { itemType: 'post', itemId, text: 'x' } }), response());
     await addComment(request({ body: { itemType: 'event', itemId, text: 'x' } }), response());

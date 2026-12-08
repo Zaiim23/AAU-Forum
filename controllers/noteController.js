@@ -451,28 +451,103 @@ exports.sendMessages = async (req, res) => {
   }
 };
 
+const COMMENT_PROJECTION = { userId: 1 };
+
+// Capacity is evaluated by MongoDB in the same atomic update as the append.
+// A missing legacy field is created by $push; a legacy null field is repaired
+// by one guarded atomic $set before retrying, because $push cannot append to null.
+function commentAddFilter(itemId) {
+  return {
+    _id: itemId,
+    $or: [
+      {
+        comments: { $type: 'array' },
+        // $cond/$isArray keeps the expression safe even if the query engine
+        // evaluates it against a legacy null/non-array value.
+        $expr: {
+          $lt: [
+            { $cond: [{ $isArray: '$comments' }, { $size: '$comments' }, 0] },
+            CONTENT_LIMITS.maxCommentsPerItem
+          ]
+        }
+      },
+      { comments: { $exists: false } }
+    ]
+  };
+}
+
+function newComment(userId, text) {
+  const createdAt = new Date();
+  return {
+    _id: new mongoose.Types.ObjectId(),
+    user: userId,
+    text,
+    createdAt,
+    updatedAt: createdAt
+  };
+}
+
+async function addAtomicComment(Model, itemId, userId, text) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const comment = newComment(userId, text);
+    const updated = await Model.findOneAndUpdate(
+      commentAddFilter(itemId),
+      { $push: { comments: comment } },
+      { returnDocument: 'after', projection: COMMENT_PROJECTION, runValidators: true }
+    );
+    if (updated) return { status: 'updated', item: updated, comment };
+
+    // No atomic match: distinguish missing, legacy null and full with a
+    // read-only check. This snapshot never decides whether the write is allowed.
+    const current = await Model.findOne({ _id: itemId }, { comments: 1, userId: 1 });
+    if (!current) return { status: 'missing' };
+
+    if (current.comments === null || current.comments === undefined) {
+      const repaired = await Model.findOneAndUpdate(
+        { _id: itemId, comments: null },
+        { $set: { comments: [comment] } },
+        { returnDocument: 'after', projection: COMMENT_PROJECTION, runValidators: true }
+      );
+      if (repaired) return { status: 'updated', item: repaired, comment };
+      continue; // Another request changed the legacy value; retry the atomic add once.
+    }
+
+    if (Array.isArray(current.comments) && current.comments.length < CONTENT_LIMITS.maxCommentsPerItem) {
+      continue; // A concurrent removal freed a slot; retry the atomic append once.
+    }
+
+    return { status: 'full' };
+  }
+
+  return { status: 'full' };
+}
+
 exports.addComment = async (req, res) => {
   try {
     const Model = req.body.itemType === 'event' ? Event : req.body.itemType === 'post' ? tPost : null;
     if (!Model) return res.redirect('/');
     const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
+    const userId = canonicalObjectId(req.user?._id);
+    if (!userId) return res.redirect(redirectTo);
     if (!isValidObjectIdString(req.body.itemId)) return res.redirect(redirectTo);
     if (typeof req.body.text !== 'string') return res.redirect(redirectTo);
     const text = req.body.text.trim();
     if (!text || text.length > CONTENT_LIMITS.commentText) return res.redirect(redirectTo);
+    const itemId = canonicalObjectId(req.body.itemId);
+    if (!itemId) return res.redirect(redirectTo);
 
-    const item = await Model.findById(req.body.itemId);
-    if (!item) return res.redirect(redirectTo);
-    const currentComments = Array.isArray(item.comments) ? item.comments : [];
-    if (currentComments.length >= CONTENT_LIMITS.maxCommentsPerItem) return res.redirect(redirectTo);
-    item.comments.push({ user: req.user._id, text });
-    await item.save();
-    const populated = await Model.findById(item._id).populate('comments.user');
-    const populatedComments = populated?.comments || [];
-    const comment = toPublicComment(populatedComments[populatedComments.length - 1]);
+    const result = await addAtomicComment(Model, itemId, userId, text);
+    if (result.status !== 'updated') return res.redirect(redirectTo);
+
+    const populated = await Model.findById(itemId).populate('comments.user');
+    const populatedComments = Array.isArray(populated?.comments) ? populated.comments : [];
+    const commentId = result.comment._id.toString();
+    const populatedComment = populatedComments.find(item => item?._id?.toString() === commentId);
+    if (!populatedComment) return sendResult(req, res, { ok: false }, redirectTo);
+    const comment = toPublicComment(populatedComment);
     const io = req.app.get('io');
-    io.to(`${req.body.itemType}:${item._id}`).emit('comment:new', { itemId: item._id.toString(), comment });
-    addNotification(req, io, item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: redirectTo });
+    io.to(`${req.body.itemType}:${itemId}`).emit('comment:new', { itemId: itemId.toString(), comment });
+    addNotification(req, io, result.item.userId, { type: 'comment', text: `${req.user.username} commented on your ${req.body.itemType}.`, link: redirectTo });
     sendResult(req, res, { ok: true, comment }, redirectTo);
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to add your comment.' });

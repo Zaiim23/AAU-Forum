@@ -156,42 +156,67 @@ test('post title + description + tags + per-user quota + malformed + oversized +
   create.mock.restore();
 });
 
-test('comment per-field + per-item + per-user existing rate + malformed + oversized validated before query/save/emit; valid max accepted', async t => {
+test('comment per-field + per-item + malformed + oversized validated before the atomic update; full rejected + final slot accepted', async t => {
   const invalidBodies = [
     { text: '' }, { text: 'a'.repeat(CONTENT_LIMITS.commentText + 1) }, { text: null }, { text: [] }, { text: {} }, { text: 1 }, { text: true },
     { itemId: '' }, { itemId: 'not-an-id' }, { itemId: { $ne: null } }, { itemId: [ITEM_ID] }, { itemType: 'invalid' }
   ];
+  const invalidUpdate = t.mock.method(tPost, 'findOneAndUpdate', async () => { throw new Error('must not update invalid content'); });
+  const invalidFind = t.mock.method(tPost, 'findOne', async () => { throw new Error('must not query invalid content'); });
+  const invalidPopulate = t.mock.method(tPost, 'findById', async () => { throw new Error('must not populate invalid content'); });
   for (const scenario of invalidBodies) {
-    let findCalls = 0;
-    let saves = 0;
+    const app = createApp();
     let emits = 0;
-    const app = createApp(); app.set('io', { to() { return { emit() { emits++; } }; } });
-    const findById = t.mock.method(tPost, 'findById', async () => { findCalls++; }); // Not restored until after scenario.
+    app.set('io', { to() { return { emit() { emits++; } }; } });
     const res = response();
     await addComment(request({ itemType: 'post', itemId: ITEM_ID, text: 'x', ...scenario }, { app }), res);
-    assert.equal(findCalls, 0); // Invalid content + ID + type reject before query.
-    assert.equal(saves, 0);
+    assert.equal(res.redirects.length, 1);
     assert.equal(emits, 0);
-    findById.mock.restore();
   }
+  assert.equal(invalidUpdate.mock.callCount(), 0);
+  assert.equal(invalidFind.mock.callCount(), 0);
+  assert.equal(invalidPopulate.mock.callCount(), 0);
+  invalidUpdate.mock.restore();
+  invalidFind.mock.restore();
+  invalidPopulate.mock.restore();
 
-  const fullItem = { _id: ITEM_ID, comments: Array.from({ length: CONTENT_LIMITS.maxCommentsPerItem }, () => ({})), async save() { this.saved = true; } };
-  let saved = false;
-  fullItem.save = async () => { saved = true; };
-  const fullFind = t.mock.method(tPost, 'findById', async () => fullItem);
-  await addComment(request({ itemType: 'post', itemId: ITEM_ID, text: 'x' }), response());
-  assert.equal(saved, false);
+  const fullUpdate = t.mock.method(tPost, 'findOneAndUpdate', async () => null);
+  const fullFind = t.mock.method(tPost, 'findOne', async () => ({
+    _id: ITEM_ID,
+    comments: Array.from({ length: CONTENT_LIMITS.maxCommentsPerItem }, () => ({}))
+  }));
+  const fullPopulate = t.mock.method(tPost, 'findById', async () => { throw new Error('must not populate a rejected comment'); });
+  const fullEmitted = [];
+  const fullApp = createApp(); fullApp.set('io', { to() { return { emit(event, payload) { fullEmitted.push({ event, payload }); } }; } });
+  const fullRes = response();
+  await addComment(request({ itemType: 'post', itemId: ITEM_ID, text: 'x' }, { app: fullApp }), fullRes);
+  assert.deepEqual(fullRes.redirects, ['/']);
+  assert.equal(fullUpdate.mock.callCount(), 1);
+  assert.equal(fullFind.mock.callCount(), 1);
+  assert.equal(fullPopulate.mock.callCount(), 0);
+  assert.deepEqual(fullEmitted, []);
+  fullUpdate.mock.restore();
   fullFind.mock.restore();
+  fullPopulate.mock.restore();
 
-  const boundaryItem = { _id: ITEM_ID, comments: Array.from({ length: CONTENT_LIMITS.maxCommentsPerItem - 1 }, () => ({})), async save() { this.saved = true; } };
-  const populated = { comments: [...boundaryItem.comments, {}], populate() { return this; } };
-  let finds = 0;
-  const boundaryFind = t.mock.method(tPost, 'findById', () => { finds++; return finds === 1 ? boundaryItem : populated; });
+  let pushed;
+  const boundaryUpdate = t.mock.method(tPost, 'findOneAndUpdate', async (filter, document) => {
+    assert.equal(filter.$or[0].$expr.$lt[1], CONTENT_LIMITS.maxCommentsPerItem);
+    pushed = document.$push.comments;
+    return { _id: ITEM_ID, userId: USER_ID };
+  });
+  const boundaryFind = t.mock.method(tPost, 'findById', () => ({
+    comments: [{ ...pushed, user: { _id: USER_ID, username: 'Test' } }],
+    populate() { return this; }
+  }));
   const emitted = [];
   const app = createApp(); app.set('io', { to() { return { emit(event, payload) { emitted.push({ event, payload }); } }; } });
   await addComment(request({ itemType: 'post', itemId: ITEM_ID, text: 'a'.repeat(CONTENT_LIMITS.commentText) }, { app }), response());
-  assert.equal(boundaryItem.saved, true);
+  assert.equal(boundaryUpdate.mock.callCount(), 1);
+  assert.equal(boundaryFind.mock.callCount(), 1);
+  assert.equal(pushed.text.length, CONTENT_LIMITS.commentText);
   assert.equal(emitted.some(item => item.event === 'comment:new'), true);
+  boundaryUpdate.mock.restore();
   boundaryFind.mock.restore();
 });
 
