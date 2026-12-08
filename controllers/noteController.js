@@ -29,6 +29,15 @@ function renderedInputText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function scheduleRegistrationOtp(emailOtpService, emailNormalized) {
+  void Promise.resolve()
+    .then(() => emailOtpService.requestOtp(emailNormalized))
+    .catch(error => {
+      // Account remains unverified and OTP is not invalidated; safe generic response only.
+      logSafeError('Registration OTP request failed', error);
+    });
+}
+
 function wantsJson(req) {
   return req.headers.accept?.includes('application/json') || req.headers['x-requested-with'] === 'XMLHttpRequest';
 }
@@ -227,19 +236,7 @@ exports.createUser = async (req, res) => {
       }
 
       // Persist the unverified account before requesting any OTP. Registration never establishes a session.
-      if (!duplicate) {
-        try {
-          await emailOtpService.requestOtp(emailNormalized);
-        } catch (error) {
-          // Account remains unverified and OTP is not invalidated; safe generic response only.
-          logSafeError('Registration OTP request failed', error);
-          return res.status(202).render('createAcc', {
-            error: null,
-            success: 'Registration initiated. If a verification code can be sent, check your email.',
-            form
-          });
-        }
-      }
+      if (!duplicate) scheduleRegistrationOtp(emailOtpService, emailNormalized);
     }
 
     // Same generic response for created and duplicate accounts; no account-existence disclosure.
