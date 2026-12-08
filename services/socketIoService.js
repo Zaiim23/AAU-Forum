@@ -1,21 +1,15 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const mongoose = require('mongoose');
+const { canonicalObjectId, isValidObjectId } = require('./objectIdValidation');
 
 const USER_ROOM_PREFIX = 'user:';
 const SESSION_ROOM_PREFIX = 'session:';
 
-function isValidObjectId(value) {
-  try {
-    return mongoose.isObjectIdOrHexString(value);
-  } catch {
-    return false;
-  }
-}
-
 function userRoom(userId) {
-  return `${USER_ROOM_PREFIX}${userId.toString().toLowerCase()}`;
+  const canonicalId = canonicalObjectId(userId);
+  if (canonicalId === null) throw new TypeError('A valid ObjectId is required.');
+  return `${USER_ROOM_PREFIX}${canonicalId}`;
 }
 
 function sessionRoomName(sessionId) {

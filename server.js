@@ -8,7 +8,7 @@ const { createRateLimiter } = require('./services/rateLimitService');
 const connectDatabase = require('./config/database');
 const { Conversation, dbUser } = require('./models/noteModel');
 const { tPost, Event, Poll } = require('./models/noteModel');
-const { isValidObjectId } = require('./services/socketIoService');
+const { canonicalObjectId, isValidObjectIdString } = require('./services/objectIdValidation');
 const { createApp } = require('./appFactory');
 const { createSessionStore } = require('./services/sessionStore');
 const { createProductionEmailOtpDependencies } = require('./services/productionEmailOtp');
@@ -152,8 +152,10 @@ function registerSocketHandlers() {
   });
   socket.on('conversation:join', async id => {
     try {
-      const conversation = await Conversation.findOne({ _id: id, participants: userId });
-      if (conversation) await socket.join(`conversation:${id}`);
+      if (!isValidObjectIdString(id)) return;
+      const conversationId = canonicalObjectId(id);
+      const conversation = await Conversation.findOne({ _id: conversationId, participants: userId });
+      if (conversation) await socket.join(`conversation:${conversationId}`);
     } catch (error) {
       // Do not expose database errors or internal details to socket clients.
       logSafeError('Socket.IO conversation membership check failed', error);
@@ -166,42 +168,48 @@ function registerSocketHandlers() {
   // id is validated strictly before querying MongoDB.
   socket.on('post:join', id => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;
-    if (!isValidObjectId(id)) return;
+    if (!isValidObjectIdString(id)) return;
+    const itemId = canonicalObjectId(id);
+    if (!itemId) return;
 
     try {
-      const post = await tPost.findById(id);
+      const post = await tPost.findById(itemId);
       if (!post) return;
     } catch {
       // Do not expose database errors or internal details to socket clients.
       return;
     }
-    await socket.join(`post:${id.toString()}`);
+    await socket.join(`post:${itemId}`);
   }));
   socket.on('event:join', id => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;
-    if (!isValidObjectId(id)) return;
+    if (!isValidObjectIdString(id)) return;
+    const itemId = canonicalObjectId(id);
+    if (!itemId) return;
 
     try {
-      const event = await Event.findById(id);
+      const event = await Event.findById(itemId);
       if (!event) return;
     } catch {
       // Do not expose database errors or internal details to socket clients.
       return;
     }
-    await socket.join(`event:${id.toString()}`);
+    await socket.join(`event:${itemId}`);
   }));
   socket.on('poll:join', id => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;
-    if (!isValidObjectId(id)) return;
+    if (!isValidObjectIdString(id)) return;
+    const itemId = canonicalObjectId(id);
+    if (!itemId) return;
 
     try {
-      const poll = await Poll.findById(id);
+      const poll = await Poll.findById(itemId);
       if (!poll) return;
     } catch {
       // Do not expose database errors or internal details to socket clients.
       return;
     }
-    await socket.join(`poll:${id.toString()}`);
+    await socket.join(`poll:${itemId}`);
   }));
   socket.on('notifications:clear', () => scheduleProtectedEvent(socket, async () => {
     if (!await requireRevalidatedAuthentication(socket)) return;

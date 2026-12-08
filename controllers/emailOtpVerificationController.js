@@ -1,8 +1,8 @@
 'use strict';
 
-const mongoose = require('mongoose');
 const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 const { logSafeError } = require('../services/safeLogging');
+const { isValidObjectId: isValidStrictObjectId } = require('../services/objectIdValidation');
 
 const OTP_PATTERN = /^[0-9]{6}$/;
 const GENERIC_FAILURE_MESSAGE = 'Unable to verify login code.';
@@ -19,11 +19,7 @@ function isSafeNonNegativeInteger(value) {
 
 function hasValidObjectId(value) {
   if (value === null || value === undefined) return false;
-  try {
-    return mongoose.isObjectIdOrHexString(value);
-  } catch {
-    return false;
-  }
+  return isValidStrictObjectId(value);
 }
 
 function isValidUserModel(userModel) {

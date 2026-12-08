@@ -5,6 +5,7 @@ const { isValidEmailAddress, normalizeEmail } = require('./emailOtpController');
 const { safeLocalUrl } = require('../public/js/safeNavigation');
 const { removeUploadedFile } = require('../services/secureImageUpload');
 const { logSafeError } = require('../services/safeLogging');
+const { canonicalObjectId, isValidObjectIdString } = require('../services/objectIdValidation');
 const {
   toPublicComment,
   toPublicConversation,
@@ -31,14 +32,7 @@ function sendResult(req, res, payload, redirect) {
 
   if (hasOwn('ok') && typeof source.ok === 'boolean') safePayload.ok = source.ok;
   if (hasOwn('postId')) {
-    let postId = null;
-    if (source.postId instanceof mongoose.Types.ObjectId) postId = source.postId.toString();
-    else if (
-      typeof source.postId === 'string' &&
-      source.postId.length === 24 &&
-      /^[a-f0-9]{24}$/i.test(source.postId) &&
-      mongoose.isObjectIdOrHexString(source.postId)
-    ) postId = source.postId.toLowerCase();
+    const postId = canonicalObjectId(source.postId);
     if (postId !== null) safePayload.postId = postId;
   }
   if (hasOwn('attending') && Number.isSafeInteger(source.attending) && source.attending >= 0) safePayload.attending = source.attending;
@@ -132,6 +126,7 @@ exports.getMyPosts = async (req, res) => {
 
 exports.getSinglePost = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/');
     const post = await tPost.findById(req.params.id).populate('userId').populate('comments.user');
     if (!post) return res.redirect('/');
     res.render('post', { post: toPublicPost(post) });
@@ -150,6 +145,7 @@ exports.getEvents = async (req, res) => {
 
 exports.getSingleEvent = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/Events');
     const event = await Event.findById(req.params.id).populate('userId').populate('attending').populate('comments.user');
     if (!event) return res.redirect('/Events');
     res.render('event', { event: toPublicEvent(event) });
@@ -327,9 +323,9 @@ exports.addPoll = async (req, res) => {
 
 exports.createConversation = async (req, res) => {
   try {
-    const user1 = req.user._id.toString();
-    const user2 = String(req.body.user2 || '');
-    if (!mongoose.isValidObjectId(user2) || user1 === user2) return res.redirect('/Messages');
+    const user1 = canonicalObjectId(req.user._id);
+    const user2 = canonicalObjectId(req.body.user2);
+    if (!user1 || !user2 || typeof req.body.user2 !== 'string' || user1 === user2) return res.redirect('/Messages');
     const existing = await Conversation.findOne({ participants: { $all: [user1, user2], $size: 2 } });
     if (existing) return res.redirect(`/Messages/${existing._id}`);
     const conversation = await Conversation.create({ participants: [user1, user2], messages: [] });
@@ -340,6 +336,8 @@ exports.createConversation = async (req, res) => {
 };
 
 async function conversationData(userId, conversationId) {
+  if (conversationId !== undefined && !isValidObjectIdString(conversationId)) return { conversations: [], conversation: null };
+
   const conversations = await Conversation.find({ participants: userId }).populate('participants').populate('messages.sender');
   conversations.forEach(conversation => conversation.messages.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)));
   conversations.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
@@ -364,6 +362,7 @@ exports.messagesPage = async (req, res) => {
 
 exports.getMessages = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.conversationId)) return res.redirect('/Messages');
     const data = await conversationData(req.user._id, req.params.conversationId);
     if (!data.conversation) return res.redirect('/Messages');
     const users = (await dbUser.find().sort({ username: 1 }))
@@ -377,6 +376,7 @@ exports.getMessages = async (req, res) => {
 
 exports.sendMessages = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.body.conversationId)) return sendResult(req, res, { ok: false }, '/Messages');
     const conversation = await Conversation.findOne({ _id: req.body.conversationId, participants: req.user._id });
     const text = String(req.body.text || '').trim();
     if (!conversation || !text) return sendResult(req, res, { ok: false }, '/Messages');
@@ -401,6 +401,7 @@ exports.addComment = async (req, res) => {
     const Model = req.body.itemType === 'event' ? Event : req.body.itemType === 'post' ? tPost : null;
     if (!Model) return res.redirect('/');
     const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
+    if (!isValidObjectIdString(req.body.itemId)) return res.redirect(redirectTo);
     const item = await Model.findById(req.body.itemId);
     const text = String(req.body.text || '').trim();
     if (!item || !text) return res.redirect(redirectTo);
@@ -423,6 +424,7 @@ exports.deleteComment = async (req, res) => {
     const Model = req.body.itemType === 'event' ? Event : req.body.itemType === 'post' ? tPost : null;
     if (!Model) return res.status(400).send('Invalid item type');
     const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
+    if (!isValidObjectIdString(req.body.itemId) || !isValidObjectIdString(req.body.commentId)) return res.redirect(redirectTo);
     const item = await Model.findById(req.body.itemId);
     const comment = item?.comments.id(req.body.commentId);
     if (!comment) return res.redirect(redirectTo);
@@ -446,6 +448,7 @@ exports.logout = async (req, res) => {
 
 exports.getProfile = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.status(400).render('error', { error: 'User profile not found.' });
     const user = await dbUser.findById(req.params.id);
     if (!user) return res.status(404).render('error', { error: 'User profile not found.' });
     const [posts, events, polls] = await Promise.all([
@@ -466,6 +469,7 @@ exports.getProfile = async (req, res) => {
 
 exports.deleteEvent = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/Events');
     await Event.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
     res.redirect('/Events');
   } catch (error) { res.status(500).render('error', { error: 'Unable to delete this event.' }); }
@@ -473,6 +477,7 @@ exports.deleteEvent = async (req, res) => {
 
 exports.deletePoll = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/Polls');
     await Poll.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
     res.redirect('/Polls');
   } catch (error) { res.status(500).render('error', { error: 'Unable to delete this poll.' }); }
@@ -480,6 +485,7 @@ exports.deletePoll = async (req, res) => {
 
 exports.deleteNote = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/MyPosts');
     const post = await tPost.findOne({ _id: req.params.id, userId: req.user._id });
     if (post) await post.deleteOne();
     res.redirect('/MyPosts');
@@ -490,6 +496,7 @@ exports.deleteNote = async (req, res) => {
 
 exports.attendEvent = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id)) return res.redirect('/Events');
     const event = await Event.findById(req.params.id);
     if (!event) return res.redirect('/Events');
     const userId = req.user._id.toString();
@@ -509,6 +516,7 @@ exports.attendEvent = async (req, res) => {
 
 exports.votePoll = async (req, res) => {
   try {
+    if (!isValidObjectIdString(req.params.id) || !isValidObjectIdString(req.body.answerId)) return sendResult(req, res, { ok: false }, '/Polls');
     const poll = await Poll.findById(req.params.id);
     if (!poll || new Date(poll.dateFor) < new Date()) return sendResult(req, res, { ok: false, error: 'Voting has ended.' }, '/Polls');
     const selected = poll.answers.id(req.body.answerId);

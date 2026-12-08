@@ -158,8 +158,8 @@ test('public home route renders posts through real route with mocked Mongoose op
 test('public profile route returns a mocked user profile without database access', async t => {
   const app = createIsolatedApp();
   const findById = t.mock.method(dbUser, 'findById', async id => {
-    assert.equal(id, 'user-1');
-    return { _id: 'user-1', username: 'Test User', semester: 'Student', profilePic: null, bio: 'Bio' };
+    assert.equal(id, '0123456789abcdef01234567');
+    return { _id: '0123456789abcdef01234567', username: 'Test User', semester: 'Student', profilePic: null, bio: 'Bio' };
   });
   const findPosts = t.mock.method(tPost, 'find', () => ({ sort: async () => [] }));
   const findEvents = t.mock.method(Event, 'find', () => ({ sort: async () => [] }));
@@ -170,10 +170,10 @@ test('public profile route returns a mocked user profile without database access
   t.after(() => findPolls.mock.restore());
 
   await withServer(app, async url => {
-    const response = await fetch(`${url}/profile/user-1`);
+    const response = await fetch(`${url}/profile/0123456789abcdef01234567`);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Test User/);
-    assert.match(await (await fetch(`${url}/profile/user-1`)).text(), /Bio/);
+    assert.match(await (await fetch(`${url}/profile/0123456789abcdef01234567`)).text(), /Bio/);
   });
 
   assert.equal(findById.mock.callCount(), 2);
@@ -188,7 +188,7 @@ test('public post route redirects when mocked post is not found', async t => {
   t.after(() => findById.mock.restore());
 
   await withServer(app, async url => {
-    const response = await fetch(`${url}/post/missing`, { redirect: 'manual' });
+    const response = await fetch(`${url}/post/0123456789abcdef01234568`, { redirect: 'manual' });
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('location'), '/');
   });

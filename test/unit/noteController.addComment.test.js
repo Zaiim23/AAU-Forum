@@ -16,7 +16,7 @@ test('addComment rejects invalid item types without querying a model', async t =
 
   const app = createApp({ notificationCounts: new Map(), notifications: new Map() });
   app.set('io', { to() { return { emit() {} }; } });
-  const req = createRequest({ session: {}, user: { _id: 'user-1', username: 'Test' }, headers: {}, body: { itemType: 'invalid', itemId: 'event-1', text: 'hello' }, app });
+  const req = createRequest({ session: {}, user: { _id: '0123456789abcdef01234567', username: 'Test' }, headers: {}, body: { itemType: 'invalid', itemId: '0123456789abcdef0123456a', text: 'hello' }, app });
   const res = createControllerResponse();
 
   await addComment(req, res);
@@ -26,8 +26,8 @@ test('addComment rejects invalid item types without querying a model', async t =
 });
 
 test('addComment adds a trimmed event comment and emits only sanitized populated author + event fields', async t => {
-  const userId = 'user-1';
-  const eventId = 'event-1';
+  const userId = '0123456789abcdef01234567';
+  const eventId = '0123456789abcdef0123456a';
   const initial = { _id: eventId, userId, comments: [], saved: false, async save() { this.saved = true; } };
   const addedComment = {
     _id: 'comment-1',
@@ -48,9 +48,9 @@ test('addComment adds a trimmed event comment and emits only sanitized populated
       passwordHash: 'password-hash-secret',
       token: 'token-secret',
       tokens: ['token-secret'],
-      otp: '123456',
+      otp: 'OTP-SECRET-123456',
       otpHash: Buffer.alloc(32, 1),
-      otpCode: '123456',
+      otpCode: 'OTP-SECRET-123456',
       otpSecret: 'otp-secret',
       csrfToken: 'csrf-secret',
       session: { secret: 'session-secret' },
@@ -110,7 +110,7 @@ test('addComment adds a trimmed event comment and emits only sanitized populated
     updatedAt: new Date(0)
   });
   const serialized = JSON.stringify(emitted[0].payload);
-  for (const sensitiveValue of ['private@example.com', 'password-secret', 'password-hash-secret', 'token-secret', '123456', 'otp-secret', 'csrf-secret', 'session-secret', 'session-id', 'must not escape', '/uploads/legacy-private.png']) {
+  for (const sensitiveValue of ['private@example.com', 'password-secret', 'password-hash-secret', 'token-secret', 'OTP-SECRET-123456', 'otp-secret', 'csrf-secret', 'session-secret', 'session-id', 'must not escape', '/uploads/legacy-private.png']) {
     assert.equal(serialized.includes(sensitiveValue), false, sensitiveValue);
   }
   assert.equal(serialized.includes('emailNormalized'), false);

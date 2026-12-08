@@ -4,6 +4,10 @@ const { randomBytes } = require('node:crypto');
 const mongoose = require('mongoose');
 const { generateCsrfToken, CSRF_SESSION_KEY } = require('./csrfService');
 const { logSafeError } = require('./safeLogging');
+const {
+  canonicalObjectId,
+  isValidObjectId: isValidStrictObjectId
+} = require('./objectIdValidation');
 
 const SESSION_COOKIE_NAME = 'aau-forum.sid';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -82,16 +86,11 @@ function hasOwn(object, key) {
 
 function isValidObjectId(value) {
   if (value === null || value === undefined) return false;
-  try {
-    // Strict authentication identity check: real ObjectId instance or exactly 24 hexadecimal string.
-    return mongoose.isObjectIdOrHexString(value);
-  } catch {
-    return false;
-  }
+  return isValidStrictObjectId(value);
 }
 
 function normalizeObjectId(value) {
-  return new mongoose.Types.ObjectId(value.toString()).toString();
+  return canonicalObjectId(value);
 }
 
 // New minimal OTP-authenticated sessions contain exactly _id and sessionVersion.

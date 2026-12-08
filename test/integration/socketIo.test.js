@@ -23,7 +23,7 @@ const ioClient = require(socketIoClientPath);
 
 const USER_ID = '0123456789abcdef01234567';
 const OTHER_USER_ID = '0123456789abcdef01234568';
-const CONVERSATION_ID = 'conversation-1';
+const CONVERSATION_ID = '0123456789abcdef01234569';
 const POST_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const EVENT_ID = 'bbbbbbbbbbbbbbbbbbbbbbbb';
 const POLL_ID = 'cccccccccccccccccccccccc';
@@ -126,6 +126,9 @@ function createSocketTestServer(conversationFinder, dbUserFinder) {
       }
       if (id === './services/rateLimitService') {
         return require(path.join(repositoryRoot, 'services', 'rateLimitService'));
+      }
+      if (id === './services/objectIdValidation') {
+        return require(path.join(repositoryRoot, 'services', 'objectIdValidation'));
       }
       if (id === './services/publicDto') {
         return require(path.join(repositoryRoot, 'services', 'publicDto'));
@@ -547,6 +550,7 @@ test('conversation:join rejects non-participants and invalid conversations', asy
     assert.equal(serverSocket.rooms.has(room), false);
 
     client.emit('conversation:join', 'not-a-conversation');
+    client.emit('conversation:join', CONVERSATION_ID); // Flush per-socket ordering + prove invalid input added no query.
     await testServer.waitForConversationCall(2);
     assert.equal(serverSocket.rooms.has('conversation:not-a-conversation'), false);
     assert.equal(testServer.conversationCalls.at(-1).participants, USER_ID);
@@ -561,11 +565,11 @@ test('conversation:join catches model errors and does not join the room', async 
   });
   try {
     const client = await testServer.connectAuthenticated(USER_ID);
-    client.emit('conversation:join', 'invalid');
+    client.emit('conversation:join', CONVERSATION_ID);
     await testServer.waitForConversationCall(1);
 
     const serverSocket = testServer.io.sockets.sockets.get(client.id);
-    assert.equal(serverSocket.rooms.has('conversation:invalid'), false);
+    assert.equal(serverSocket.rooms.has(`conversation:${CONVERSATION_ID}`), false);
     assert.equal(testServer.conversationCalls.length, 1);
   } finally {
     await testServer.close();
@@ -686,6 +690,40 @@ test('post, event and poll room joining rejects malformed ids', async () => {
     assert.equal(serverSocket.rooms.has('event:not-a-24-hex-id'), false);
     assert.equal(serverSocket.rooms.has('poll:'), false);
     assert.equal([...serverSocket.rooms].some(r => r.startsWith('post:') || r.startsWith('event:') || r.startsWith('poll:')), false);
+  } finally {
+    await testServer.close();
+  }
+});
+
+test('post, event, poll + conversation joining rejects operator-shaped + array + nested + malformed IDs before MongoDB', async () => {
+  let postCalls = 0;
+  let eventCalls = 0;
+  let pollCalls = 0;
+  const testServer = await startSocketTestServer(async query => { /* conversation query tracked separately */ return null; }, async () => null);
+  testServer.setPostFinder(async () => { postCalls += 1; return { _id: POST_ID }; });
+  testServer.setEventFinder(async () => { eventCalls += 1; return { _id: EVENT_ID }; });
+  testServer.setPollFinder(async () => { pollCalls += 1; return { _id: POLL_ID }; });
+  try {
+    const client = await testServer.connectAuthenticated(USER_ID);
+    const invalidIds = [
+      '', ' ', ` ${POST_ID}`, `${POST_ID} `, 'post-1', POST_ID.slice(1), `${POST_ID}0`, POST_ID.slice(0, 23) + 'g',
+      [], [POST_ID], [POST_ID, POST_ID], [POST_ID, { $ne: null }], [POST_ID, 'invalid'],
+      { _id: POST_ID }, { $ne: null }, { $gt: '' }, { $in: [POST_ID] }, { $nin: [POST_ID] }, { $or: [{ _id: POST_ID }] },
+      null, true, false, 0, 1
+    ];
+    for (const id of invalidIds) {
+      client.emit('post:join', id);
+      client.emit('event:join', id);
+      client.emit('poll:join', id);
+      client.emit('conversation:join', id);
+    }
+    await settleImmediate();
+    await settleImmediate();
+    await settleImmediate();
+    assert.equal(postCalls, 0);
+    assert.equal(eventCalls, 0);
+    assert.equal(pollCalls, 0);
+    assert.equal(testServer.conversationCalls.length, 0);
   } finally {
     await testServer.close();
   }
