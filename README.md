@@ -175,7 +175,7 @@ PORT=3000
 
 Before running the project locally, make sure you have the following installed:
 
-- **Node.js** (version 20.19 or later) – download from [https://nodejs.org](https://nodejs.org)
+- **Node.js** (version 20.19.0 or later) – download from [https://nodejs.org](https://nodejs.org)
 - **MongoDB** – either a local installation or a free cloud cluster from [MongoDB Atlas](https://www.mongodb.com/cloud/atlas)
 
 ### Installation
