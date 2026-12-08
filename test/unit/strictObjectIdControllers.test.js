@@ -144,13 +144,13 @@ test('attendEvent.params.id rejects invalid + operator-shaped + array + maliciou
 });
 
 test('votePoll.params.id rejects invalid + operator-shaped + array + malicious IDs before querying', async t => {
-  const mocks = mockNoCalls(t, Poll, ['findById']);
+  const mocks = mockNoCalls(t, Poll, ['findOneAndUpdate', 'findOne', 'findById']);
   for (const id of INVALID_IDS) await votePoll(request({ params: { id }, body: { answerId: VALID_ID_3 } }), response());
   assertNoCalls(mocks);
 });
 
 test('votePoll.body.answerId rejects invalid + operator-shaped + array + malicious IDs before querying', async t => {
-  const mocks = mockNoCalls(t, Poll, ['findById']);
+  const mocks = mockNoCalls(t, Poll, ['findOneAndUpdate', 'findOne', 'findById']);
   for (const answerId of INVALID_IDS) await votePoll(request({ params: { id: VALID_ID }, body: { answerId } }), response());
   assertNoCalls(mocks);
 });

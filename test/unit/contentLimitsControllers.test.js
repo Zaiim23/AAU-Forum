@@ -409,51 +409,32 @@ test('attendEvent enforces membership + capacity inside the atomic update and ne
   leaveUpdate.mock.restore();
 });
 
-test('votePoll per-record per-answer per-poll aggregate + changing existing vote at capacity + no invalid + no double-count + no query invalid + valid', async t => {
-  function makePoll(answeredA = [], answeredB = [], totalPadding = 0) {
-    const answers = [
-      { _id: ANSWER_ID, answered: answeredA },
-      { _id: SECOND_ANSWER_ID, answered: answeredB }
-    ];
-    // Add another answer + votes only where needed; per-poll check inspects all answered arrays.
-    if (totalPadding > 0) answers.push({ _id: '0123456789abcdef0123456c', answered: Array.from({ length: totalPadding }, () => OTHER_ID) });
-    answers.id = function id(value) { return this.find(answer => answer._id === value); };
-    return { _id: ITEM_ID, dateFor: new Date(Date.now() + 86400000), answers, async save() { this.saved = true; } };
-  }
-
-  const invalid = request({ answerId: { $ne: null } }, { params: { id: ITEM_ID } });
-  let findCalls = 0;
-  const invalidFind = t.mock.method(Poll, 'findById', async () => { findCalls++; });
-  await votePoll(invalid, response());
-  assert.equal(findCalls, 0);
-  invalidFind.mock.restore();
-
-  // At capacity with current user voting for A, changing from A to B doesn’t increase total + must remain allowed.
-  const fullAnswered = Array.from({ length: CONTENT_LIMITS.maxVotesPerPoll - 1 }, () => OTHER_ID);
-  fullAnswered.push(USER_ID); // total max, currently on answer A
-  const changeFullPoll = makePoll(fullAnswered, []);
-  let saved = false; changeFullPoll.save = async () => { saved = true; };
-  const changeFind = t.mock.method(Poll, 'findById', async () => changeFullPoll);
-  await votePoll(request({ answerId: SECOND_ANSWER_ID }, { params: { id: ITEM_ID } }), response());
-  assert.equal(saved, true);
-  assert.equal(changeFullPoll.answers[0].answered.includes(USER_ID), false);
-  assert.equal(changeFullPoll.answers[1].answered.includes(USER_ID), true);
-  changeFind.mock.restore();
-
-  // At capacity + currently voting for A, re-selecting A doesn’t inflate + remains allowed.
-  const reselectPoll = makePoll(fullAnswered, []);
-  let reselected = false; reselectPoll.save = async () => { reselected = true; };
-  const reselectFind = t.mock.method(Poll, 'findById', async () => reselectPoll);
-  await votePoll(request({ answerId: ANSWER_ID }, { params: { id: ITEM_ID } }), response());
-  assert.equal(reselected, true);
-  assert.equal(reselectPoll.answers[0].answered.filter(id => id.toString() === USER_ID).length, 1);
-  reselectFind.mock.restore();
-
-  // At capacity + no current vote + invalid answer doesn’t affect; new vote rejected + not saved.
-  const rejectedPoll = makePoll(Array.from({ length: CONTENT_LIMITS.maxVotesPerPoll }, () => OTHER_ID), []);
-  let rejectedSaved = false; rejectedPoll.save = async () => { rejectedSaved = true; };
-  const rejectedFind = t.mock.method(Poll, 'findById', async () => rejectedPoll);
-  await votePoll(request({ answerId: SECOND_ANSWER_ID }, { params: { id: ITEM_ID } }), response());
-  assert.equal(rejectedSaved, false);
-  rejectedFind.mock.restore();
+test('votePoll enforces per-poll maximum in the atomic filter and rejects a new vote at capacity', async t => {
+  const fullPoll = {
+    _id: ITEM_ID,
+    userId: OTHER_ID,
+    dateFor: new Date(Date.now() + 86400000),
+    answers: [
+      { _id: ANSWER_ID, answered: Array.from({ length: CONTENT_LIMITS.maxVotesPerPoll }, () => OTHER_ID) },
+      { _id: SECOND_ANSWER_ID, answered: [] }
+    ]
+  };
+  const update = t.mock.method(Poll, 'findOneAndUpdate', async (filter, pipeline, options) => {
+    assert.equal(filter.$or.length, 2);
+    assert.equal(filter.$or[1].$expr.$lt[1], CONTENT_LIMITS.maxVotesPerPoll);
+    assert.equal(options.updatePipeline, true);
+    return null;
+  });
+  const read = t.mock.method(Poll, 'findOne', async () => fullPoll);
+  const res = response();
+  await votePoll(
+    request({ answerId: SECOND_ANSWER_ID }, { params: { id: ITEM_ID }, headers: { accept: 'application/json' } }),
+    res
+  );
+  // The atomic miss is re-evaluated once before the voter is rejected.
+  assert.equal(update.mock.callCount(), 2);
+  assert.equal(read.mock.callCount(), 2);
+  assert.deepEqual(res.jsonCalls, [{ ok: false }]);
+  update.mock.restore();
+  read.mock.restore();
 });

@@ -86,6 +86,7 @@ test('protected routes reject unauthenticated HTTP requests', async () => {
       { path: '/settings', method: 'GET' },
       { path: '/addTP', method: 'POST' },
       { path: '/addPoll', method: 'POST' },
+      { path: '/votePoll/poll-1', method: 'POST' },
       { path: '/addComment', method: 'POST' },
       { path: '/deleteComment', method: 'POST' },
       { path: '/Messages/sendMessage', method: 'POST' },

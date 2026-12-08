@@ -770,25 +770,224 @@ exports.attendEvent = async (req, res) => {
   }
 };
 
+const POLL_VOTE_PROJECTION = { answers: 1, userId: 1 };
+
+// Poll membership and total capacity are evaluated by MongoDB in the same
+// atomic write as the vote replacement. Missing/null legacy answered fields
+// count as zero and are normalized to arrays by the update pipeline.
+function arrayOrEmpty(value) {
+  return { $cond: [{ $isArray: value }, value, []] };
+}
+
+function pollVoteCountExpression() {
+  return {
+    $sum: {
+      $map: {
+        input: '$answers',
+        as: 'answer',
+        in: { $size: arrayOrEmpty('$$answer.answered') }
+      }
+    }
+  };
+}
+
+function pollVoteFilter(pollId, answerId, userId, now) {
+  return {
+    _id: pollId,
+    dateFor: { $gte: now },
+    answers: { $type: 'array' },
+    'answers._id': answerId,
+    $or: [
+      // An existing voter may always change or repeat their choice, including
+      // at capacity: replacing one vote cannot increase the total.
+      { 'answers.answered': userId },
+      {
+        $expr: {
+          $lt: [pollVoteCountExpression(), CONTENT_LIMITS.maxVotesPerPoll]
+        }
+      }
+    ]
+  };
+}
+
+function pollVotePipeline(userId, answerId, updatedAt) {
+  return [
+    {
+      // One stage removes every existing vote by this user, normalizes legacy
+      // missing/null arrays, and appends exactly one vote to the selected answer.
+      $set: {
+        answers: {
+          $map: {
+            input: '$answers',
+            as: 'answer',
+            in: {
+              $mergeObjects: [
+                '$$answer',
+                {
+                  answered: {
+                    $cond: [
+                      { $eq: ['$$answer._id', answerId] },
+                      {
+                        $concatArrays: [
+                          {
+                            $filter: {
+                              input: arrayOrEmpty('$$answer.answered'),
+                              as: 'voter',
+                              cond: { $ne: ['$$voter', userId] }
+                            }
+                          },
+                          [userId]
+                        ]
+                      },
+                      {
+                        $filter: {
+                          input: arrayOrEmpty('$$answer.answered'),
+                          as: 'voter',
+                          cond: { $ne: ['$$voter', userId] }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        updatedAt
+      }
+    }
+  ];
+}
+
+function pollVoteSnapshot(poll) {
+  const answers = Array.isArray(poll?.answers) ? poll.answers : [];
+  const counts = answers.map(answer => ({
+    id: answer?._id?.toString() ?? '',
+    count: Array.isArray(answer?.answered) ? answer.answered.length : 0
+  }));
+  return {
+    answers: counts,
+    total: counts.reduce((sum, answer) => sum + answer.count, 0)
+  };
+}
+
+function pollVoteHasUser(poll, userId) {
+  const answers = Array.isArray(poll?.answers) ? poll.answers : [];
+  return answers.some(answer =>
+    Array.isArray(answer?.answered) &&
+    answer.answered.some(id => id?.toString() === userId.toString())
+  );
+}
+
+// Mirror the atomic replacement on the pre-image only to build the returned
+// counts. The write itself remains the single findOneAndUpdate in addAtomicPollVote.
+function pollVoteAfterSnapshot(poll, userId, answerId) {
+  const answers = Array.isArray(poll?.answers) ? poll.answers : [];
+  const updatedAnswers = answers.map(answer => {
+    const answered = Array.isArray(answer?.answered) ? answer.answered : [];
+    const remaining = answered.filter(id => id?.toString() !== userId.toString());
+    if (answer?._id?.toString() === answerId.toString()) remaining.push(userId);
+    return { _id: answer?._id, answered: remaining };
+  });
+  return pollVoteSnapshot({ answers: updatedAnswers });
+}
+
+async function addAtomicPollVote(pollId, answerId, userId, now) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const before = await Poll.findOneAndUpdate(
+      pollVoteFilter(pollId, answerId, userId, now),
+      pollVotePipeline(userId, answerId, now),
+      { returnDocument: 'before', projection: POLL_VOTE_PROJECTION, updatePipeline: true }
+    );
+    if (before) {
+      return {
+        status: 'updated',
+        snapshot: pollVoteAfterSnapshot(before, userId, answerId),
+        pollId: before._id,
+        ownerId: before.userId,
+        wasNewVote: !pollVoteHasUser(before, userId)
+      };
+    }
+
+    // A miss may mean a concurrent vote filled/freed a slot or changed the
+    // vote. Re-evaluate once against current state before rejecting the voter.
+    if (attempt === 0) {
+      const retryState = await Poll.findOne(
+        { _id: pollId },
+        { answers: 1, dateFor: 1 }
+      );
+      if (!retryState) return { status: 'ended' };
+      const retryDate = new Date(retryState.dateFor);
+      if (Number.isNaN(retryDate.getTime()) || retryDate < now) return { status: 'ended' };
+      if (!Array.isArray(retryState.answers)) return { status: 'invalid-answer' };
+    }
+  }
+
+  // A failed atomic match is classified by a read-only snapshot. This snapshot
+  // never decides whether a vote is written; it only preserves the response.
+  const current = await Poll.findOne(
+    { _id: pollId },
+    { answers: 1, dateFor: 1, userId: 1 }
+  );
+  if (!current) return { status: 'ended' };
+  const dateFor = new Date(current.dateFor);
+  if (Number.isNaN(dateFor.getTime()) || dateFor < now) return { status: 'ended' };
+
+  const answers = Array.isArray(current.answers) ? current.answers : [];
+  const selected = answers.find(answer => answer?._id?.toString() === answerId.toString());
+  if (!selected) return { status: 'invalid-answer' };
+
+  const snapshot = pollVoteSnapshot(current);
+  if (!pollVoteHasUser(current, userId) && snapshot.total >= CONTENT_LIMITS.maxVotesPerPoll) return { status: 'full' };
+  return { status: 'failed' };
+}
+
 exports.votePoll = async (req, res) => {
   try {
-    if (!isValidObjectIdString(req.params.id) || !isValidObjectIdString(req.body.answerId)) return sendResult(req, res, { ok: false }, '/Polls');
-    const poll = await Poll.findById(req.params.id);
-    if (!poll || new Date(poll.dateFor) < new Date()) return sendResult(req, res, { ok: false, error: 'Voting has ended.' }, '/Polls');
-    const selected = poll.answers.id(req.body.answerId);
-    if (!selected) return res.redirect('/Polls');
-    const userId = req.user._id.toString();
-    const currentTotal = poll.answers.reduce((sum, answer) => sum + (Array.isArray(answer.answered) ? answer.answered.length : 0), 0);
-    const alreadyVoted = poll.answers.some(answer => (Array.isArray(answer.answered) ? answer.answered : []).some(id => id?.toString() === userId));
-    if (!alreadyVoted && currentTotal >= CONTENT_LIMITS.maxVotesPerPoll) return sendResult(req, res, { ok: false }, '/Polls');
-    poll.answers.forEach(answer => { answer.answered = answer.answered.filter(id => id?.toString() !== userId); });
-    selected.answered.push(req.user._id);
-    await poll.save();
-    const total = poll.answers.reduce((sum, answer) => sum + answer.answered.length, 0);
+    if (!isValidObjectIdString(req.params.id) || !isValidObjectIdString(req.body?.answerId)) {
+      return sendResult(req, res, { ok: false }, '/Polls');
+    }
+
+    const pollId = canonicalObjectId(req.params.id);
+    const answerId = canonicalObjectId(req.body.answerId);
+    const userId = canonicalObjectId(req.user?._id);
+    if (!pollId || !answerId || !userId) return sendResult(req, res, { ok: false }, '/Polls');
+
+    const now = new Date();
+    const result = await addAtomicPollVote(
+      new mongoose.Types.ObjectId(pollId),
+      new mongoose.Types.ObjectId(answerId),
+      new mongoose.Types.ObjectId(userId),
+      now
+    );
+
+    if (result.status === 'ended') {
+      return sendResult(req, res, { ok: false, error: 'Voting has ended.' }, '/Polls');
+    }
+    if (result.status === 'invalid-answer') return res.redirect('/Polls');
+    if (result.status !== 'updated') return sendResult(req, res, { ok: false }, '/Polls');
+
+    const snapshot = result.snapshot;
+    if (!snapshot.answers.some(answer => answer.id === answerId)) {
+      return sendResult(req, res, { ok: false }, '/Polls');
+    }
+
     const io = req.app.get('io');
-    io.to(`poll:${poll._id}`).emit('poll:update', { id: poll._id.toString(), answers: poll.answers.map(answer => ({ id: answer._id.toString(), count: answer.answered.length })), total });
-    if (total % 10 === 0) addNotification(req, io, poll.userId, { type: 'poll', text: `${total} votes have been cast on your poll.`, link: '/Polls' });
-    sendResult(req, res, { ok: true, total }, req.get('Referrer') || '/Polls');
+    if (io) {
+      io.to(`poll:${result.pollId}`).emit('poll:update', {
+        id: result.pollId.toString(),
+        answers: snapshot.answers,
+        total: snapshot.total
+      });
+      if (result.wasNewVote && snapshot.total % 10 === 0) {
+        addNotification(req, io, result.ownerId, {
+          type: 'poll',
+          text: `${snapshot.total} votes have been cast on your poll.`,
+          link: '/Polls'
+        });
+      }
+    }
+    return sendResult(req, res, { ok: true, total: snapshot.total }, req.get('Referrer') || '/Polls');
   } catch (error) {
     res.status(500).render('error', { error: 'Unable to record your vote.' });
   }
