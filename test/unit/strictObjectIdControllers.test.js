@@ -135,8 +135,11 @@ test('deletePoll.params.id rejects invalid + operator-shaped + array + malicious
 });
 
 test('attendEvent.params.id rejects invalid + operator-shaped + array + malicious IDs before querying', async t => {
-  const mocks = mockNoCalls(t, Event, ['findById']);
-  for (const id of INVALID_IDS) await attendEvent(request({ params: { id } }), response());
+  const mocks = mockNoCalls(t, Event, ['findOneAndUpdate', 'findOne', 'exists']);
+  for (const id of INVALID_IDS) {
+    await attendEvent(request({ params: { id }, body: { action: 'attend' } }), response());
+    await attendEvent(request({ params: { id }, body: { action: 'leave' } }), response());
+  }
   assertNoCalls(mocks);
 });
 

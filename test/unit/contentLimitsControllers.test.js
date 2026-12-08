@@ -17,6 +17,7 @@ const {
 const { createConversation } = require('../../controllers/noteController');
 const { Conversation, Event, Poll, dbUser, tPost } = require('../../models/noteModel');
 const { CONTENT_LIMITS } = require('../../services/contentLimits');
+const { canonicalObjectId } = require('../../services/objectIdValidation');
 const { createApp, createRequest } = require('../helpers/http');
 const { createControllerResponse } = require('../helpers/controller');
 
@@ -342,31 +343,45 @@ test('message per-field + per-conversation + per-user + malformed + oversized + 
   boundaryFind.mock.restore(); findById.mock.restore();
 });
 
-test('attendEvent per-record accumulation + valid + invalid + leave when full + no query invalid + capacity safe + emit only on success', async t => {
-  const invalidReq = request({}, { params: { id: 'not-an-id' } });
-  let findCalls = 0;
-  const invalidFind = t.mock.method(Event, 'findById', async () => { findCalls++; });
-  await attendEvent(invalidReq, response());
-  assert.equal(findCalls, 0);
-  invalidFind.mock.restore();
+test('attendEvent enforces membership + capacity inside the atomic update and never saves a loaded event', async t => {
+  let queries = 0;
+  const invalidUpdate = t.mock.method(Event, 'findOneAndUpdate', async () => { queries++; return null; });
+  const invalidRead = t.mock.method(Event, 'findOne', async () => { queries++; return null; });
+  await attendEvent(request({ action: 'attend' }, { params: { id: 'not-an-id' } }), response());
+  assert.equal(queries, 0);
+  invalidUpdate.mock.restore();
+  invalidRead.mock.restore();
 
-  const fullEvent = { _id: ITEM_ID, userId: OTHER_ID, attending: Array.from({ length: CONTENT_LIMITS.maxAttendingPerEvent }, () => OTHER_ID), async save() { this.saved = true; } };
-  const fullFind = t.mock.method(Event, 'findById', async () => fullEvent);
+  const fullEvent = { _id: ITEM_ID, userId: OTHER_ID, attending: Array.from({ length: CONTENT_LIMITS.maxAttendingPerEvent }, () => OTHER_ID) };
+  const fullUpdate = t.mock.method(Event, 'findOneAndUpdate', async () => null);
+  const fullRead = t.mock.method(Event, 'findOne', async () => fullEvent);
+  const app = createApp();
   let emits = 0;
-  const app = createApp(); app.set('io', { to() { return { emit() { emits++; } }; } });
-  await attendEvent(request({}, { params: { id: ITEM_ID }, app }), response());
-  assert.equal(fullEvent.saved, undefined); // Save flag is own property only after call.
+  app.set('io', { to() { return { emit() { emits++; } }; } });
+  const fullRes = response();
+  await attendEvent(request({ action: 'attend' }, { params: { id: ITEM_ID }, app, headers: { accept: 'application/json' } }), fullRes);
+  assert.equal(fullUpdate.mock.callCount(), 1);
+  assert.equal(fullRead.mock.callCount(), 1);
+  assert.deepEqual(fullRes.jsonCalls, [{ ok: false }]);
   assert.equal(emits, 0);
-  fullFind.mock.restore();
+  fullUpdate.mock.restore();
+  fullRead.mock.restore();
 
-  // `saved` wasn’t set by controller; use explicit flag.
-  let saved = false;
-  const leaveEvent = { _id: ITEM_ID, userId: OTHER_ID, attending: Array.from({ length: CONTENT_LIMITS.maxAttendingPerEvent }, () => OTHER_ID), async save() { saved = true; } };
-  leaveEvent.attending[0] = USER_ID;
-  const leaveFind = t.mock.method(Event, 'findById', async () => leaveEvent);
-  await attendEvent(request({}, { params: { id: ITEM_ID } }), response());
-  assert.equal(saved, true); // Leaving at capacity doesn’t require capacity check + always saves removal.
-  leaveFind.mock.restore();
+  const leaveEvent = { _id: ITEM_ID, attending: Array.from({ length: CONTENT_LIMITS.maxAttendingPerEvent - 1 }, () => OTHER_ID) };
+  const leaveUpdate = t.mock.method(Event, 'findOneAndUpdate', async (filter, update) => {
+    assert.deepEqual(filter.attending, { $type: 'array' });
+    assert.equal(update.$pull.attending.toString(), canonicalObjectId(USER_ID).toString());
+    return leaveEvent;
+  });
+  const leaveApp = createApp();
+  let leaveEmits = 0;
+  leaveApp.set('io', { to() { return { emit() { leaveEmits++; } }; } });
+  const leaveRes = response();
+  await attendEvent(request({ action: 'leave' }, { params: { id: ITEM_ID }, app: leaveApp, headers: { accept: 'application/json' } }), leaveRes);
+  assert.equal(leaveUpdate.mock.callCount(), 1);
+  assert.equal(leaveEmits, 1);
+  assert.deepEqual(leaveRes.jsonCalls, [{ ok: true, attending: CONTENT_LIMITS.maxAttendingPerEvent - 1, attendingSelf: false }]);
+  leaveUpdate.mock.restore();
 });
 
 test('votePoll per-record per-answer per-poll aggregate + changing existing vote at capacity + no invalid + no double-count + no query invalid + valid', async t => {

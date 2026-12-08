@@ -554,26 +554,144 @@ exports.deleteNote = async (req, res) => {
   }
 };
 
+const ATTENDANCE_PROJECTION = { attending: 1, userId: 1 };
+
+// Membership and capacity are evaluated by MongoDB in the same atomic update.
+// An existing attendee always matches, so repeating attend is a no-op even at
+// capacity; a new attendee matches only while the stored array has room.
+function attendanceAddFilter(eventId, userId) {
+  return {
+    _id: eventId,
+    $or: [
+      { attending: userId },
+      {
+        attending: { $type: 'array' },
+        // $cond/$isArray keeps the expression safe even if the query engine
+        // evaluates it against a legacy null/non-array value.
+        $expr: {
+          $lt: [
+            { $cond: [{ $isArray: '$attending' }, { $size: '$attending' }, 0] },
+            CONTENT_LIMITS.maxAttendingPerEvent
+          ]
+        }
+      },
+      { attending: { $exists: false } }
+    ]
+  };
+}
+
+function attendanceCount(event) {
+  return Array.isArray(event?.attending) ? event.attending.length : 0;
+}
+
+function attendanceState(event, userId) {
+  const attendees = Array.isArray(event?.attending) ? event.attending : [];
+  return {
+    count: attendees.length,
+    includesUser: attendees.some(attendee => attendee?.toString() === userId.toString())
+  };
+}
+
+async function addAtomicAttendance(eventId, userId) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const before = await Event.findOneAndUpdate(
+      attendanceAddFilter(eventId, userId),
+      { $addToSet: { attending: userId } },
+      { returnDocument: 'before', projection: ATTENDANCE_PROJECTION }
+    );
+
+    if (before) {
+      // The filter above is authoritative for membership/capacity. The pre-image
+      // is used only to report the resulting count and to avoid re-notifying on
+      // an idempotent repeat; it never decides whether the write is allowed.
+      const state = attendanceState(before, userId);
+      return {
+        status: 'updated',
+        // $addToSet inserted only when the pre-image did not already contain the user.
+        count: state.count + (state.includesUser ? 0 : 1),
+        added: !state.includesUser,
+        event: before
+      };
+    }
+
+    // No atomic match: distinguish missing, legacy null and full with a read-only
+    // check. This snapshot never decides the write itself.
+    const current = await Event.findOne({ _id: eventId }, { attending: 1, userId: 1 });
+    if (!current) return { status: 'missing' };
+
+    if (current.attending === null || current.attending === undefined) {
+      // $addToSet cannot operate on a legacy null field. Initialising the array is
+      // one guarded atomic update; the actual membership add is still a set-add.
+      const repaired = await Event.findOneAndUpdate(
+        { _id: eventId, attending: null },
+        { $set: { attending: [userId] } },
+        { returnDocument: 'after', projection: ATTENDANCE_PROJECTION }
+      );
+      if (repaired) return { status: 'updated', count: 1, added: true, event: repaired };
+      continue; // Another request changed the legacy value; retry the atomic add once.
+    }
+
+    return { status: 'full' };
+  }
+
+  return { status: 'full' };
+}
+
+async function removeAtomicAttendance(eventId, userId) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const after = await Event.findOneAndUpdate(
+      { _id: eventId, attending: { $type: 'array' } },
+      { $pull: { attending: userId } },
+      { returnDocument: 'after', projection: { attending: 1 } }
+    );
+
+    if (after) return { status: 'updated', count: attendanceCount(after) };
+
+    const current = await Event.findOne({ _id: eventId }, { attending: 1 });
+    if (!current) return { status: 'missing' };
+    if (Array.isArray(current.attending)) {
+      if (current.attending.length === 0) return { status: 'updated', count: 0 };
+      continue; // Raced with an attend; retry the atomic pull.
+    }
+    // Missing or legacy null attendance: the user is already absent.
+    return { status: 'updated', count: 0 };
+  }
+
+  const current = await Event.findOne({ _id: eventId }, { attending: 1 });
+  if (!current) return { status: 'missing' };
+  return { status: 'updated', count: attendanceCount(current) };
+}
+
 exports.attendEvent = async (req, res) => {
   try {
     if (!isValidObjectIdString(req.params.id)) return res.redirect('/Events');
-    const event = await Event.findById(req.params.id);
-    if (!event) return res.redirect('/Events');
-    const userId = req.user._id.toString();
-    const attending = Array.isArray(event.attending) ? event.attending : [];
-    const index = attending.findIndex(attendee => attendee?.toString() === userId);
-    if (index === -1) {
-      if (attending.length >= CONTENT_LIMITS.maxAttendingPerEvent) return sendResult(req, res, { ok: false }, '/Events');
-      event.attending.push(req.user._id);
-    } else event.attending.splice(index, 1);
-    await event.save();
-    const count = event.attending.length;
+
+    // Explicit desired state; toggle semantics are intentionally removed.
+    const action = req.body?.action;
+    if (action !== 'attend' && action !== 'leave') return res.status(400).send('Invalid attendance action.');
+
+    const eventId = canonicalObjectId(req.params.id);
+    const userId = canonicalObjectId(req.user._id);
+    if (!eventId || !userId) return res.redirect('/Events');
+
+    const result = action === 'attend'
+      ? await addAtomicAttendance(eventId, userId)
+      : await removeAtomicAttendance(eventId, userId);
+
+    if (result.status === 'missing') return res.redirect('/Events');
+    if (result.status === 'full') return sendResult(req, res, { ok: false }, '/Events');
+
     const io = req.app.get('io');
-    emitCount(io, `event:${event._id}`, 'event:attendance', event._id, count);
-    if (index === -1 && count % 10 === 0) addNotification(req, io, event.userId, { type: 'event', text: `${count} people are attending your event.`, link: `/Events/${event._id}` });
-    sendResult(req, res, { ok: true, attending: count, attendingSelf: index === -1 }, req.get('Referrer') || '/Events');
+    if (io) {
+      emitCount(io, `event:${eventId}`, 'event:attendance', eventId, result.count);
+      if (action === 'attend' && result.added && result.count % 10 === 0 && result.event) {
+        addNotification(req, io, result.event.userId, { type: 'event', text: `${result.count} people are attending your event.`, link: `/Events/${eventId}` });
+      }
+    }
+
+    return sendResult(req, res, { ok: true, attending: result.count, attendingSelf: action === 'attend' }, req.get('Referrer') || '/Events');
   } catch (error) {
-    res.status(500).render('error', { error: 'Unable to update attendance.' });
+    return res.status(500).render('error', { error: 'Unable to update attendance.' });
   }
 };
 
