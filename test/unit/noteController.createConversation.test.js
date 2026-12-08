@@ -67,8 +67,10 @@ test('createConversation reuses an existing two-person conversation', async t =>
 
 test('createConversation creates a two-participant conversation when none exists', async t => {
   const findOne = t.mock.method(Conversation, 'findOne', async () => null);
+  const countDocuments = t.mock.method(Conversation, 'countDocuments', async () => 0);
   const create = t.mock.method(Conversation, 'create', async data => ({ _id: 'conversation-1', ...data }));
   t.after(() => findOne.mock.restore());
+  t.after(() => countDocuments.mock.restore());
   t.after(() => create.mock.restore());
   const res = createControllerResponse();
 

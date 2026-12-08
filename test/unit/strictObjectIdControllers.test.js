@@ -194,8 +194,9 @@ test('createConversation.body.user2 rejects invalid + operator-shaped + array + 
 test('valid uppercase + lowercase ObjectIds + canonical output + authorization + not-found remain intact', async t => {
   // Strict format accepts uppercase; Mongoose receives canonical lowercase. Existing tests separately verify authorization + not-found.
   const findOne = t.mock.method(Conversation, 'findOne', async () => null);
+  const countDocuments = t.mock.method(Conversation, 'countDocuments', async () => 0);
   const create = t.mock.method(Conversation, 'create', async value => ({ _id: VALID_ID_3, ...value }));
-  t.after(() => { findOne.mock.restore(); create.mock.restore(); });
+  t.after(() => { findOne.mock.restore(); countDocuments.mock.restore(); create.mock.restore(); });
 
   await createConversation(request({ user: { _id: VALID_ID }, body: { user2: VALID_ID_2.toUpperCase() } }), response());
   assert.deepEqual(findOne.mock.calls[0].arguments[0].participants, { $all: [VALID_ID, VALID_ID_2], $size: 2 });

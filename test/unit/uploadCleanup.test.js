@@ -104,12 +104,13 @@ test('successful event creation preserves validated event picture referenced by 
   try {
     const file = await temporaryReqFile(directory, 'picture');
     let created;
+    const eventCount = t.mock.method(Event, 'countDocuments', async () => 0);
     const eventCreate = t.mock.method(Event, 'create', async event => { created = event; return { _id: 'event-1', ...event }; });
-    t.after(() => eventCreate.mock.restore());
+    t.after(() => { eventCount.mock.restore(); eventCreate.mock.restore(); });
     const req = {
       body: { title: 'Event', description: 'Description', dateFor: new Date(Date.now() + 86400000).toISOString(), location: 'Room', tags: '' },
       file,
-      user: { _id: 'user-1' }
+      user: { _id: '0123456789abcdef01234567' }
     };
     const res = createControllerResponse();
 
@@ -122,11 +123,12 @@ test('successful event creation preserves validated event picture referenced by 
 
 test('successful event creation still works without event picture', async t => {
   let created;
+  const eventCount = t.mock.method(Event, 'countDocuments', async () => 0);
   const eventCreate = t.mock.method(Event, 'create', async event => { created = event; return { _id: 'event-1', ...event }; });
-  t.after(() => eventCreate.mock.restore());
+  t.after(() => { eventCount.mock.restore(); eventCreate.mock.restore(); });
   const req = {
     body: { title: 'Event', description: 'Description', dateFor: new Date(Date.now() + 86400000).toISOString(), location: 'Room', tags: '' },
-    user: { _id: 'user-1' }
+    user: { _id: '0123456789abcdef01234567' }
   };
   const res = createControllerResponse();
 

@@ -67,6 +67,53 @@ This project is a prototype, but security-relevant behaviour is handled explicit
 - EJS templates escape rendered values by default, which prevents untrusted content from being interpreted as HTML.
 - Invalid MongoDB identifiers are checked before queries, and malformed requests receive a generic error page instead of internal details.
 
+### Content limits + per-user quotas
+
+Server-side validation rejects malformed + oversized + excessive content + does not truncate it. All lengths are JavaScript string lengths (UTF-16 code units); output stays intact. Existing records aren’t read + rewritten + aren’t rejected retroactively. Normal content, trimming + tag normalization + authorization + rendered output + response shapes are preserved. Invalid event creation attempts remove generated event images. Required string fields reject absent + empty + whitespace + explicit `null`, arrays, nested, operator-shaped, non-string, invalid, + malformed values. Optional `bio` + poll `description` permit absent + `''` + whitespace-only + trim to empty; explicit `null`, non-string + oversized values rejected. Optional tags permit absent + `null` + `undefined` + `''`, producing no tags; blank comma-separated entries removed + every other non-string + malformed value rejected. Aggregate checks occur after trimming, blank-entry removal + tag lowercase normalization. Validation occurs **before database writes**. Frontend `maxlength` + similar constraints are convenience only; server checks are authoritative. Unknown request fields can’t override + query operators aren’t accepted as content.
+
+**Per-field limits** (required means non-empty; optional means absent + empty allowed):
+
+| Content | Limit(s) |
+|---|---|
+| Registration `email` | 254 characters + existing strict email syntax |
+| Registration `username`; profile `username` | 100 characters + required |
+| Registration `semester`; profile role `semester` | 100 characters + required; existing provided roles |
+| Profile `bio` | 500 characters + optional |
+| Post `title` | 200 + required |
+| Post `description` | 10,000 + required |
+| Comment `text` | 1,000 + required |
+| Event `title` | 200 + required |
+| Event `description` | 10,000 + required |
+| Event `location` | 500 + required |
+| Event `dateFor` | Required valid calendar + HTML `datetime-local`, date-only, + ISO date/time; invalid + malformed + padded + rolled-over calendar dates rejected |
+| Poll `title` | 200 + required |
+| Poll `description` | 5,000 + optional |
+| Poll `dateFor` | Required valid calendar + HTML `datetime-local`, date-only, + ISO date/time |
+| Poll `answers[].answer` / comma-separated `options` | Each option 200 + required; at least 2 + at most 50 options + total 5,000 option-text characters |
+| Conversation `participants` | Exactly two validated server-side ObjectIds; `createConversation` accepts one strict 24-hex other user; sender + user `_id` + internally generated IDs are validated |
+| Conversation `messages[].text` / message `text` | 5,000 + required |
+| Tags on posts/events/polls | Each tag 50; at most 10 tags + 250 total tag-text characters; existing comma + trim + lowercase normalization + no truncation |
+
+**Aggregate + accumulation + per-user quotas** (currently persisted documents are counted; embedded arrays are checked before adding):
+
+| Scope | Limit |
+|---|---|
+| Request body | Existing per-request JSON + URL-encoded `100kb`; multipart event `fileSize=5 MiB` + `files=1` + field + part + header bounds; oversized + malformed + excessive requests rejected safely |
+| Posts per user | 500 total created `tPost` documents + `maxPostsPerUser` |
+| Comments per post/event item | 500 embedded `comments` entries per item |
+| Events per user | 200 total created `Event` documents |
+| Event `attending` per event | 1,000 attendee entries; adding at capacity rejected; removing at capacity allowed |
+| Polls per user | 200 total created `Poll` documents |
+| `Poll.answers` per poll | 50 answers at creation; no additional answer can be injected + no per-request arrays can bypass |
+| `answered` / votes per poll | 1,000 total votes across `Poll.answers`; additional votes at capacity rejected; changing + re-selecting an existing vote at capacity doesn’t increase total; removing + re-voting rules remain |
+| Conversations per user | 100 conversations containing user; checked before creating; existing conversation reuse occurs before quota check |
+| Conversation `messages` per conversation | 1,000 embedded messages; checked before append; conversations per user + per-message + per-field limits also apply |
+| Conversation lists + rendered views | No additional rendered-output truncation introduced; rendered page output isn’t a write quota |
+| Event images per event | One generated image max 5 MiB per event; separate image retention + orphan + disk + per-user/global image-storage quota not implemented |
+| Existing per-user rate limits | Preserved independently + not counted against hard content quotas + don’t roll back checks |
+
+**Not claimed:** no per-user total comments across posts + events + no per-user total messages across conversations + no per-user total tag + character + rendered-output storage quota + no global/site-wide storage quota + no persistent retention + no production quota verification. **Concurrency + multi-instance:** quotas inspect currently committed counts + arrays + then write + save; no database schema counters + unique constraints + distributed locks + transactions. Concurrent requests + multiple instances can race check + insert/append + potentially exceed quotas + conversation + comment + message concurrent append concerns. No retention + orphan + truncation + migration + production change.
+
 ### Known security limitations
 
 This is not a hardened production deployment. Persistent MongoDB-backed sessions, HTTP security headers + CSP, and the production Gmail API Email OTP transport are implemented. Before real-world use:

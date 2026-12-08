@@ -30,7 +30,7 @@
             <form class="stack-form" method="POST" action="/settings/update">
                 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                 <label>Name
-                    <input name="username" placeholder="Your name" value="<%= currentUser.username %>" required>
+                    <input name="username" placeholder="Your name" value="<%= currentUser.username %>" maxlength="100" required>
                 </label>
 
                 <label>Role

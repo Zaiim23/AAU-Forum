@@ -11,7 +11,7 @@ const { createControllerResponse } = require('../helpers/controller');
 function makeRequest(options) {
   return createRequest({
     session: {},
-    user: { _id: 'user-1' },
+    user: { _id: '0123456789abcdef01234567' },
     body: {
       options,
       title: 'Study room',
@@ -39,15 +39,16 @@ test('addPoll rejects fewer than two non-empty options without creating a poll',
 });
 
 test('addPoll creates normalized options and tags with the current user', async t => {
+  const countDocuments = t.mock.method(Poll, 'countDocuments', async () => 0);
   const create = t.mock.method(Poll, 'create', async data => ({ _id: 'poll-1', ...data }));
-  t.after(() => create.mock.restore());
+  t.after(() => { countDocuments.mock.restore(); create.mock.restore(); });
 
   const res = createControllerResponse();
   await addPoll(makeRequest(' Room A, Room B ,Room C'), res);
 
   assert.equal(create.mock.callCount(), 1);
   const created = create.mock.calls[0].arguments[0];
-  assert.equal(created.userId, 'user-1');
+  assert.equal(created.userId, '0123456789abcdef01234567');
   assert.equal(created.title, 'Study room');
   assert.equal(created.description, 'Pick one');
   assert.deepEqual(created.tags, ['study', 'other']);
@@ -61,10 +62,11 @@ test('addPoll creates normalized options and tags with the current user', async 
 });
 
 test('addPoll renders an error when poll creation fails', async t => {
+  const countDocuments = t.mock.method(Poll, 'countDocuments', async () => 0);
   const create = t.mock.method(Poll, 'create', async () => {
     throw new Error('database failure');
   });
-  t.after(() => create.mock.restore());
+  t.after(() => { countDocuments.mock.restore(); create.mock.restore(); });
 
   const res = createControllerResponse();
   await addPoll(makeRequest('A,B'), res);

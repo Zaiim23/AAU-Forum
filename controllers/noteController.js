@@ -7,6 +7,14 @@ const { removeUploadedFile } = require('../services/secureImageUpload');
 const { logSafeError } = require('../services/safeLogging');
 const { canonicalObjectId, isValidObjectIdString } = require('../services/objectIdValidation');
 const {
+  CONTENT_LIMITS,
+  readOptionalText,
+  readPollOptions,
+  readRequiredDate,
+  readRequiredText,
+  readTags
+} = require('../services/contentLimits');
+const {
   toPublicComment,
   toPublicConversation,
   toPublicEvent,
@@ -17,8 +25,8 @@ const {
   toPublicUser
 } = require('../services/publicDto');
 
-function tagsFrom(value) {
-  return value ? value.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean) : [];
+function renderedInputText(value) {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function wantsJson(req) {
@@ -176,11 +184,11 @@ exports.getPolls = async (req, res) => {
 exports.createUser = async (req, res) => {
   try {
     const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
-    const username = String(req.body?.username || '').trim();
-    const semester = String(req.body?.semester || '').trim();
-    const form = { email: rawEmail.trim(), username, semester };
+    const username = readRequiredText(req.body?.username, CONTENT_LIMITS.username);
+    const semester = readRequiredText(req.body?.semester, CONTENT_LIMITS.semester);
+    const form = { email: rawEmail.trim(), username: renderedInputText(req.body?.username), semester: renderedInputText(req.body?.semester) };
 
-    if (!isValidEmailAddress(rawEmail) || !username || !semester) {
+    if (!isValidEmailAddress(rawEmail) || username === null || semester === null) {
       return res.status(400).render('createAcc', { error: 'A valid email, name, and semester are required.', form });
     }
 
@@ -257,14 +265,13 @@ exports.settingsPage = (req, res) => res.render('settings', { error: null, succe
 
 exports.updateSettings = async (req, res) => {
   try {
-    const update = {
-      username: String(req.body.username || '').trim(),
-      semester: String(req.body.semester || '').trim(),
-      bio: String(req.body.bio || '').trim()
-    };
-    if (!update.username || !update.semester) {
+    const username = readRequiredText(req.body?.username, CONTENT_LIMITS.username);
+    const semester = readRequiredText(req.body?.semester, CONTENT_LIMITS.semester);
+    const bio = readOptionalText(req.body?.bio, CONTENT_LIMITS.bio);
+    if (username === null || semester === null || bio === null) {
       return res.status(400).render('settings', { error: 'Name and role are required.', success: null });
     }
+    const update = { username, semester, bio };
     const user = await dbUser.findByIdAndUpdate(req.user._id, update, { new: true, runValidators: true });
     // Keep new minimal authenticated sessions minimal; req.user receives the freshly loaded profile.
     req.user = user;
@@ -277,7 +284,17 @@ exports.updateSettings = async (req, res) => {
 
 exports.createTPost = async (req, res) => {
   try {
-    const post = await tPost.create({ userId: req.user._id, title: req.body.title, description: req.body.description, tags: tagsFrom(req.body.tags) });
+    const title = readRequiredText(req.body?.title, CONTENT_LIMITS.postTitle);
+    const description = readRequiredText(req.body?.description, CONTENT_LIMITS.postDescription);
+    const tags = readTags(req.body?.tags);
+    if (title === null || description === null || tags === null) throw new Error('Invalid post content.');
+
+    const userId = canonicalObjectId(req.user._id);
+    if (!userId) throw new Error('Invalid user identity.');
+    const postCount = await tPost.countDocuments({ userId });
+    if (postCount >= CONTENT_LIMITS.maxPostsPerUser) throw new Error('Post quota exceeded.');
+
+    const post = await tPost.create({ userId: req.user._id, title, description, tags });
     sendResult(req, res, { ok: true, postId: post._id }, '/');
   } catch (error) {
     res.status(400).render('createTPost', { error: 'Please provide a title and description.' });
@@ -285,34 +302,65 @@ exports.createTPost = async (req, res) => {
 };
 
 exports.createEvent = async (req, res) => {
+  const rejectEvent = async () => {
+    await removeUploadedFile(req);
+    return res.status(400).render('createEvent', { error: 'Please complete all event fields.' });
+  };
+
   try {
+    const title = readRequiredText(req.body?.title, CONTENT_LIMITS.eventTitle);
+    const description = readRequiredText(req.body?.description, CONTENT_LIMITS.eventDescription);
+    const tags = readTags(req.body?.tags);
+    const dateFor = readRequiredDate(req.body?.dateFor);
+    const location = readRequiredText(req.body?.location, CONTENT_LIMITS.eventLocation);
+    if (title === null || description === null || tags === null || dateFor === null || location === null) return rejectEvent();
+
+    const userId = canonicalObjectId(req.user._id);
+    if (!userId) return rejectEvent();
+
+    const eventCount = await Event.countDocuments({ userId });
+    if (eventCount >= CONTENT_LIMITS.maxEventsPerUser) return rejectEvent();
+
     await Event.create({
       userId: req.user._id,
       picture: req.file ? `/uploads/${req.file.filename}` : null,
-      title: req.body.title,
-      description: req.body.description,
-      tags: tagsFrom(req.body.tags),
-      dateFor: req.body.dateFor,
-      location: req.body.location,
+      title,
+      description,
+      tags,
+      dateFor,
+      location,
       attending: []
     });
     res.redirect('/Events');
+    return undefined;
   } catch (error) {
-    await removeUploadedFile(req);
-    res.status(400).render('createEvent', { error: 'Please complete all event fields.' });
+    return rejectEvent();
   }
 };
 
 exports.addPoll = async (req, res) => {
   try {
-    const options = String(req.body.options || '').split(',').map(option => option.trim()).filter(Boolean);
+    const title = readRequiredText(req.body?.title, CONTENT_LIMITS.pollTitle);
+    const description = readOptionalText(req.body?.description, CONTENT_LIMITS.pollDescription);
+    const tags = readTags(req.body?.tags);
+    const dateFor = readRequiredDate(req.body?.dateFor);
+    const options = readPollOptions(req.body?.options);
+    if (title === null || description === null || tags === null || dateFor === null || options === null) {
+      return res.status(400).render('createPoll', { error: 'Please complete all poll fields.' });
+    }
     if (options.length < 2) return res.status(400).render('createPoll', { error: 'Add at least two poll options.' });
+
+    const userId = canonicalObjectId(req.user._id);
+    if (!userId) throw new Error('Invalid user identity.');
+    const pollCount = await Poll.countDocuments({ userId });
+    if (pollCount >= CONTENT_LIMITS.maxPollsPerUser) throw new Error('Poll quota exceeded.');
+
     await Poll.create({
       userId: req.user._id,
-      title: req.body.title,
-      description: req.body.description,
-      tags: tagsFrom(req.body.tags),
-      dateFor: req.body.dateFor,
+      title,
+      description,
+      tags,
+      dateFor,
       answers: options.map(answer => ({ answer, answered: [] }))
     });
     res.redirect('/Polls');
@@ -328,6 +376,10 @@ exports.createConversation = async (req, res) => {
     if (!user1 || !user2 || typeof req.body.user2 !== 'string' || user1 === user2) return res.redirect('/Messages');
     const existing = await Conversation.findOne({ participants: { $all: [user1, user2], $size: 2 } });
     if (existing) return res.redirect(`/Messages/${existing._id}`);
+
+    const conversationCount = await Conversation.countDocuments({ participants: user1 });
+    if (conversationCount >= CONTENT_LIMITS.maxConversationsPerUser) return res.redirect('/Messages');
+
     const conversation = await Conversation.create({ participants: [user1, user2], messages: [] });
     res.redirect(`/Messages/${conversation._id}`);
   } catch (error) {
@@ -376,10 +428,16 @@ exports.getMessages = async (req, res) => {
 
 exports.sendMessages = async (req, res) => {
   try {
-    if (!isValidObjectIdString(req.body.conversationId)) return sendResult(req, res, { ok: false }, '/Messages');
+    if (!isValidObjectIdString(req.body?.conversationId)) return sendResult(req, res, { ok: false }, '/Messages');
+    if (typeof req.body?.text !== 'string') return sendResult(req, res, { ok: false }, '/Messages');
+    const text = req.body.text.trim();
+    if (!text || text.length > CONTENT_LIMITS.messageText) return sendResult(req, res, { ok: false }, '/Messages');
+
     const conversation = await Conversation.findOne({ _id: req.body.conversationId, participants: req.user._id });
-    const text = String(req.body.text || '').trim();
-    if (!conversation || !text) return sendResult(req, res, { ok: false }, '/Messages');
+    if (!conversation) return sendResult(req, res, { ok: false }, '/Messages');
+    const currentMessages = Array.isArray(conversation.messages) ? conversation.messages : [];
+    if (currentMessages.length >= CONTENT_LIMITS.maxMessagesPerConversation) return sendResult(req, res, { ok: false }, '/Messages');
+
     conversation.messages.push({ sender: req.user._id, text });
     await conversation.save();
     const message = conversation.messages[conversation.messages.length - 1];
@@ -402,9 +460,14 @@ exports.addComment = async (req, res) => {
     if (!Model) return res.redirect('/');
     const redirectTo = safeLocalUrl(req.body.redirectTo) || '/';
     if (!isValidObjectIdString(req.body.itemId)) return res.redirect(redirectTo);
+    if (typeof req.body.text !== 'string') return res.redirect(redirectTo);
+    const text = req.body.text.trim();
+    if (!text || text.length > CONTENT_LIMITS.commentText) return res.redirect(redirectTo);
+
     const item = await Model.findById(req.body.itemId);
-    const text = String(req.body.text || '').trim();
-    if (!item || !text) return res.redirect(redirectTo);
+    if (!item) return res.redirect(redirectTo);
+    const currentComments = Array.isArray(item.comments) ? item.comments : [];
+    if (currentComments.length >= CONTENT_LIMITS.maxCommentsPerItem) return res.redirect(redirectTo);
     item.comments.push({ user: req.user._id, text });
     await item.save();
     const populated = await Model.findById(item._id).populate('comments.user');
@@ -500,9 +563,12 @@ exports.attendEvent = async (req, res) => {
     const event = await Event.findById(req.params.id);
     if (!event) return res.redirect('/Events');
     const userId = req.user._id.toString();
-    const index = event.attending.findIndex(attendee => attendee.toString() === userId);
-    if (index === -1) event.attending.push(req.user._id);
-    else event.attending.splice(index, 1);
+    const attending = Array.isArray(event.attending) ? event.attending : [];
+    const index = attending.findIndex(attendee => attendee?.toString() === userId);
+    if (index === -1) {
+      if (attending.length >= CONTENT_LIMITS.maxAttendingPerEvent) return sendResult(req, res, { ok: false }, '/Events');
+      event.attending.push(req.user._id);
+    } else event.attending.splice(index, 1);
     await event.save();
     const count = event.attending.length;
     const io = req.app.get('io');
@@ -522,7 +588,10 @@ exports.votePoll = async (req, res) => {
     const selected = poll.answers.id(req.body.answerId);
     if (!selected) return res.redirect('/Polls');
     const userId = req.user._id.toString();
-    poll.answers.forEach(answer => { answer.answered = answer.answered.filter(id => id.toString() !== userId); });
+    const currentTotal = poll.answers.reduce((sum, answer) => sum + (Array.isArray(answer.answered) ? answer.answered.length : 0), 0);
+    const alreadyVoted = poll.answers.some(answer => (Array.isArray(answer.answered) ? answer.answered : []).some(id => id?.toString() === userId));
+    if (!alreadyVoted && currentTotal >= CONTENT_LIMITS.maxVotesPerPoll) return sendResult(req, res, { ok: false }, '/Polls');
+    poll.answers.forEach(answer => { answer.answered = answer.answered.filter(id => id?.toString() !== userId); });
     selected.answered.push(req.user._id);
     await poll.save();
     const total = poll.answers.reduce((sum, answer) => sum + answer.answered.length, 0);
